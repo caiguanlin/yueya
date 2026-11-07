@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from 'react-router'
 import { BookOpen, Clapperboard, LogOut, Settings, Wrench, type LucideIcon } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
+import Logo from './Logo'
 
 interface NavItem {
   to: string
@@ -25,9 +26,7 @@ export default function AppShell() {
     <div className="flex h-full">
       <aside className="flex w-[184px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
         <div className="flex h-[73px] items-center gap-3 px-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500 text-lg font-extrabold text-white">
-            P
-          </div>
+          <Logo className="shrink-0" />
           <span className="text-lg font-bold text-sidebar-text">阅芽</span>
         </div>
 

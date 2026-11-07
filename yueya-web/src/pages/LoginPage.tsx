@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { ArrowRight, CircleAlert, Eye, EyeOff, Loader2, Lock, Mail } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
+import Logo from '../layout/Logo'
 import LoginHero from './LoginHero'
 
 type Mode = 'login' | 'register'
@@ -56,7 +57,7 @@ export default function LoginPage() {
     <div className="grid h-full grid-cols-[minmax(440px,46%)_1fr]">
       <aside className="flex flex-col border-r border-sidebar-border bg-sidebar px-12 py-9">
         <div className="login-rise flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500 text-lg font-extrabold text-white">Y</div>
+          <Logo className="shrink-0" />
           <span className="text-lg font-bold text-sidebar-text">阅芽</span>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center py-10">
