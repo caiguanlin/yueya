@@ -8,7 +8,8 @@ U="smoke$(date +%s)"
 j() { python -c "import sys,json;d=json.load(sys.stdin);print(eval('d'+sys.argv[1]))" "$1"; }
 show() { echo "== $1"; echo "$2" | head -c 600; echo; }
 
-R=$(curl -s -X POST $B/api/auth/register -H 'Content-Type: application/json' -d "{\"email\":\"$U@test.com\",\"password\":\"pass12345\",\"nickname\":\"$U\"}")
+# 登录/注册走加密信封，由 auth-token.mjs 封装（需要 node）
+R=$(node "$(dirname "$0")/auth-token.mjs" $B register "$U@test.com" pass12345 "$U")
 T=$(echo "$R" | j "['data']['token']")
 H="Authorization: Bearer $T"
 R=$(curl -s -X POST $B/api/book-projects -H "$H" -H 'Content-Type: application/json' -d '{"title":"smoke-done","audioMode":"single","sourceType":"pdf","sourceFileName":"a.pdf"}')

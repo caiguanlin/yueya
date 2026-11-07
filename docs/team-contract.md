@@ -139,3 +139,17 @@ API 封装：web-workbench 只改 `src/api/books.ts` 现有段与 `types.ts`；w
 - 识别文字列点词/拖词：若查看的音源就是选中框的音源，按现有规则改区间（原书音源写 manualRanges，清单音源写 custom-audio 的 start/end）；若不是，先把框改绑到该音源再按词设区间。两者都只改内存并标记未保存，随「保存」写入。
 - 音轨面板「更换音源」也走音频库：上传 `library_audio` → POST 加入清单 → 绑定到当前框。
 - 清单里的文件在解绑、换绑、删框时**不删除**，只能在音频列删除；不在清单里的旧 `custom-audio-*` 文件保留原来"没有框再用就删"的逻辑。
+
+## 6. 登录凭证传输加密（2026-11-07 新增）
+
+登录和注册不再明文传密码，前后端按下面的数字信封对接。这只是 HTTPS 之外多一层保护（请求体、代理、日志里不出现明文密码，并且同一份请求不能重放），挡不住能替换公钥的中间人，**生产仍必须走 HTTPS**。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /auth/challenge | 免登录。返回 `{nonce, publicKey, expiresIn}`：nonce 为 32 位小写十六进制、一次性、`expiresIn` 秒后失效（默认 120，配置 `yueya.auth.challenge-ttl-seconds`）；publicKey 为 Base64 的 RSA-2048 SPKI(DER)。**每次提交前才取，不要缓存**（server 重启会换密钥对） |
+| POST | /auth/login | body `{key, iv, data}`，解开后的明文为 `{nonce, email, password}` |
+| POST | /auth/register | 同上，明文为 `{nonce, email, password, nickname?}` |
+
+封装方式：随机 AES-256 密钥 + 12 字节随机 IV，`data = Base64(AES-GCM(明文 JSON))`（128 位 tag 附在密文末尾），`key = Base64(RSA-OAEP(SHA-256, MGF1-SHA-256) 加密的 AES 原始密钥)`，`iv = Base64(IV)`。服务端顺序：解密 → 字段校验（规则与原来一致）→ 核销 nonce。解不开、nonce 不存在或已用过都返回 400（`登录凭证无效，请重试` / `登录请求已过期，请重试`），仍是明文 `{email,password}` 的旧请求也会被 400 拒绝。
+
+实现：前端 `yueya-web/src/api/authCrypto.ts`（Web Crypto，需要 HTTPS 或 localhost 的安全上下文），后端 `CredentialCryptoService`，脚本 `yueya-server/docs/auth-token.mjs`（Node 20+，供 curl 类脚本取 token）。密钥对在 server 启动时生成、只在内存里，多实例部署需要会话粘滞。

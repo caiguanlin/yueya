@@ -19,7 +19,7 @@ public class WebConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/api/**")
-                .excludePathPatterns("/api/auth/login", "/api/auth/register", "/api/health");
+                .excludePathPatterns("/api/auth/challenge", "/api/auth/login", "/api/auth/register", "/api/health");
         registry.addInterceptor(workerAuthInterceptor)
                 .addPathPatterns("/internal/**");
     }

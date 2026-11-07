@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { api, setUnauthorizedHandler, tokenStore } from '../api/client'
+import { sealCredentials } from '../api/authCrypto'
 import type { LoginResponse, UserInfo } from '../api/types'
 
 interface AuthState {
@@ -33,16 +34,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.user)
   }, [])
 
+  // 密码不明文上送：先加密成信封再提交，见 api/authCrypto.ts
   const login = useCallback(
     async (email: string, password: string) => {
-      handleLogin(await api<LoginResponse>('/auth/login', { method: 'POST', body: { email, password } }))
+      const body = await sealCredentials({ email, password })
+      handleLogin(await api<LoginResponse>('/auth/login', { method: 'POST', body }))
     },
     [handleLogin],
   )
 
   const register = useCallback(
     async (email: string, password: string, nickname?: string) => {
-      handleLogin(await api<LoginResponse>('/auth/register', { method: 'POST', body: { email, password, nickname } }))
+      const body = await sealCredentials({ email, password, nickname })
+      handleLogin(await api<LoginResponse>('/auth/register', { method: 'POST', body }))
     },
     [handleLogin],
   )

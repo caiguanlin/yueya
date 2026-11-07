@@ -25,6 +25,7 @@ public class GlobalExceptionHandler {
         response.setStatus(400);
         String msg = e.getBindingResult().getFieldErrors().stream()
                 .map(FieldError::getDefaultMessage)
+                .distinct()
                 .collect(Collectors.joining("；"));
         return Result.fail(400, msg);
     }

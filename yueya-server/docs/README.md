@@ -39,5 +39,5 @@ OSS key 规则：`users/{userId}/book-projects/{projectId}/book.pdf`、`book-aud
 
 ## 当前骨架完成度
 
-- 已实现：注册/登录/退出（JWT + Redis 会话）、文件夹增删改移、绘本项目列表/搜索/排序/多选删除/移动/重试、三种模式创建表单和 OSS 直传、任务投递和 worker 回调接口、动画源和工具箱占位页。
+- 已实现：注册/登录/退出（JWT + Redis 会话；密码经 RSA-OAEP + AES-GCM 数字信封加密传输、一次性 nonce 防重放，见 `docs/team-contract.md` 第 6 节；curl 类脚本用 `docs/auth-token.mjs` 取 token）、文件夹增删改移、绘本项目列表/搜索/排序/多选删除/移动/重试、三种模式创建表单和 OSS 直传、任务投递和 worker 回调接口、动画源和工具箱占位页。
 - 未实现：图片合成 PDF、真实处理管线（worker 目前会让任务以「尚未实现」失败，不伪造成功）、OCR 校对、辅码编辑器、阅读器、课件导入导出。

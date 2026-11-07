@@ -11,6 +11,14 @@ function Call($method, $path, $body = $null, $token = $null) {
     [pscustomobject]@{ Status = $sc; Code = $res.code; Message = $res.message; Data = $res.data }
 }
 
+# 登录/注册走加密信封（RSA-OAEP 包裹 AES-GCM 密钥 + 一次性 nonce），交给 auth-token.mjs 封装（需要 node）
+function Auth($action, $email, $password, $nickname = $null) {
+    $argv = @("$PSScriptRoot/auth-token.mjs", ($base -replace '/api$', ''), $action, $email, $password)
+    if ($nickname) { $argv += $nickname }
+    $res = (& node @argv) | ConvertFrom-Json
+    [pscustomobject]@{ Status = $res.status; Code = $res.code; Message = $res.message; Data = $res.data }
+}
+
 function Check($name, $res, $expectStatus) {
     $ok = $res.Status -eq $expectStatus
     '{0} {1,-28} HTTP {2}  {3}' -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $name, $res.Status, $res.Message
@@ -21,12 +29,13 @@ $failed = 0
 $email = "smoke$(Get-Random)@test.com"
 
 Check '未登录访问被拒' (Call GET '/book-projects') 401
-$reg = Call POST '/auth/register' @{ email = $email; password = 'password123' }
+Check '明文登录被拒' (Call POST '/auth/login' @{ email = $email; password = 'password123' }) 400
+$reg = Auth register $email 'password123'
 Check '注册' $reg 200
 $token = $reg.Data.token
-Check '重复注册' (Call POST '/auth/register' @{ email = $email; password = 'password123' }) 409
-Check '错误密码登录' (Call POST '/auth/login' @{ email = $email; password = 'wrong-pass' }) 401
-$login = Call POST '/auth/login' @{ email = $email; password = 'password123' }
+Check '重复注册' (Auth register $email 'password123') 409
+Check '错误密码登录' (Auth login $email 'wrong-pass') 401
+$login = Auth login $email 'password123'
 Check '登录' $login 200
 $token = $login.Data.token
 Check '当前用户' (Call GET '/auth/me' $null $token) 200
@@ -47,7 +56,7 @@ Check '搜索项目' (Call GET "/book-projects?keyword=$([uri]::EscapeDataString
 Check '未上传就提交被拒' (Call POST "/book-projects/$($p.Data.id)/submit" @{ sourceFileKey = 'x' } $token) 400
 Check '申请上传凭证' (Call POST "/book-projects/$($p.Data.id)/upload-policy" @{ kind = 'source'; fileName = 'a.pdf' } $token) 200
 
-$other = (Call POST '/auth/register' @{ email = "other$(Get-Random)@test.com"; password = 'password123' }).Data.token
+$other = (Auth register "other$(Get-Random)@test.com" 'password123').Data.token
 Check '他人项目不可见' (Call GET "/book-projects/$($p.Data.id)" $null $other) 404
 Check '他人文件不可签名' (Call GET "/storage/signed-url?key=users/1/x.pdf" $null $other) 403
 

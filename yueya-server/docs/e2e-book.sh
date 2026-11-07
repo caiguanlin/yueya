@@ -33,7 +33,8 @@ wait_project() { # $1 project $2 max seconds; stops on completed/failed/awaiting
   echo "  timeout"
 }
 
-R=$(curl -s -X POST $B/api/auth/register -H "$J" -d "{\"email\":\"$U@test.com\",\"password\":\"pass12345\",\"nickname\":\"$U\"}")
+# 登录/注册走加密信封，由 auth-token.mjs 封装（需要 node）
+R=$(node "$(dirname "$0")/auth-token.mjs" $B register "$U@test.com" pass12345 "$U")
 T=$(echo "$R" | j "['data']['token']"); H="Authorization: Bearer $T"
 echo "user=$U@test.com / pass12345"
 

@@ -5,7 +5,8 @@ B=http://localhost:8080
 J='Content-Type: application/json'
 j() { python -c "import sys,json;d=json.load(sys.stdin);print(eval('d'+sys.argv[1]))" "$1"; }
 show() { echo "== $1"; echo "$2" | head -c ${3:-800}; echo; }
-T=$(curl -s -X POST $B/api/auth/login -H "$J" -d "{\"email\":\"$1\",\"password\":\"$2\"}" | j "['data']['token']")
+# 登录走加密信封，由 auth-token.mjs 封装（需要 node）
+T=$(node "$(dirname "$0")/auth-token.mjs" $B login "$1" "$2" | j "['data']['token']")
 H="Authorization: Bearer $T"; P=$3
 
 show realign "$(curl -s -X POST $B/api/book-projects/$P/realign -H "$H" -H "$J" -d '{}')" 300
