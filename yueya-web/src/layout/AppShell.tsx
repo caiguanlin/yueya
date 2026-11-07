@@ -38,7 +38,7 @@ export default function AppShell() {
               to={to}
               className={({ isActive }) =>
                 `flex items-center gap-3 rounded-xl px-3 py-5 text-[15px] font-bold transition-colors ${
-                  isActive ? `bg-sidebar-active ${activeText}` : 'text-sidebar-muted hover:bg-black/5'
+                  isActive ? `bg-sidebar-active shadow-[0_1px_2px_rgba(59,50,41,0.08)] ${activeText}` : 'text-sidebar-muted hover:bg-black/[0.04]'
                 }`
               }
             >
@@ -56,13 +56,13 @@ export default function AppShell() {
           <div className="truncate px-3 py-2 text-xs text-sidebar-muted" title={user?.email}>
             {user?.nickname}
           </div>
-          <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/5">
+          <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/[0.04]">
             <Settings size={16} className="text-sidebar-icon" />
             设置
           </button>
           <button
             onClick={logout}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/5"
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/[0.04]"
           >
             <LogOut size={16} className="text-sidebar-icon" />
             退出登录
@@ -71,7 +71,7 @@ export default function AppShell() {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col bg-slate-50">
+      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
         <Outlet />
       </main>
     </div>

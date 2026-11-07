@@ -143,8 +143,8 @@ export function ProjectCard({
     <div
       className={`group relative flex flex-col overflow-hidden rounded-3xl border bg-white transition-all ${
         selected
-          ? 'border-indigo-600 ring-2 ring-indigo-100 ring-offset-2'
-          : 'border-[#3a352f]/25 hover:border-[#3a352f]/60 hover:shadow-md'
+          ? 'border-indigo-600 ring-2 ring-indigo-100 ring-offset-2 ring-offset-canvas'
+          : 'border-card-line hover:border-card-line-hover hover:shadow-md'
       }`}
     >
       <div
@@ -185,27 +185,27 @@ export function ProjectCard({
         </button>
 
         {!processing && p.status !== 'failed' && !pending && (
-          <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/50 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm" style={badgeText}>
+          <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/50 px-2 py-1 text-[11px] font-bold text-white backdrop-blur-sm" style={badgeText}>
             {formatDate(p.createdAt)}
           </span>
         )}
         {completed && p.audioMode === 'single' && (
           <span
-            className={`pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm ${
+            className={`pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold text-white backdrop-blur-sm ${
               cloud ? 'bg-gradient-to-r from-yellow-400/95 to-amber-500/95' : 'bg-black/50'
             }`}
             style={badgeText}
           >
-            {cloud ? <Zap size={9} /> : <Cpu size={9} />}
+            {cloud ? <Zap size={10} /> : <Cpu size={10} />}
             {cloud ? '云端模型' : '本地模型'}
           </span>
         )}
         {completed && p.audioMode !== 'single' && (
           <span
-            className="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded-md bg-gradient-to-r from-emerald-500/95 to-teal-600/95 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm"
+            className="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded-md bg-gradient-to-r from-emerald-500/95 to-teal-600/95 px-2 py-1 text-[11px] font-bold text-white backdrop-blur-sm"
             style={badgeText}
           >
-            <Sparkles size={9} />
+            <Sparkles size={10} />
             {MODE_LABEL[p.audioMode]}
           </span>
         )}
@@ -265,26 +265,24 @@ export function ProjectCard({
 
       <div
         onClick={opening ? undefined : onBodyClick}
-        className={`px-5 pb-2 pt-4 ${opening ? 'cursor-wait' : onBodyClick ? 'cursor-pointer' : ''}`}
+        className={`px-5 pt-3.5 ${opening ? 'cursor-wait' : onBodyClick ? 'cursor-pointer' : ''}`}
       >
-        {/* 标题行右侧"原创"徽标：绘本卡片固定显示（无条件），样式 text-indigo-500 bg-indigo-50 */}
+        {/* 标题行右侧"原创"徽标：绘本卡片固定显示（无条件） */}
         <div className="flex items-center gap-2">
           <div
-            className="min-w-0 flex-1 truncate text-xs font-bold uppercase tracking-tight text-slate-900 transition-colors group-hover:text-indigo-600"
+            className="min-w-0 flex-1 truncate text-sm font-bold text-slate-900 transition-colors group-hover:text-indigo-600"
             title={p.title}
           >
             {p.title}
           </div>
-          <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-widest text-indigo-500">
-            原创
-          </span>
+          <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-px text-[10px] font-bold tracking-wider text-indigo-600">原创</span>
         </div>
-        <div className="mt-1 truncate text-[9px] font-bold text-slate-500" title={projectStats(p)}>
+        <div className={`mt-1 truncate text-xs ${completed ? 'text-slate-500' : 'text-slate-400'}`} title={projectStats(p)}>
           {projectStats(p)}
         </div>
       </div>
-      <div className="mx-5 mt-2 h-px bg-[linear-gradient(to_right,transparent,black_50%,transparent)]" />
-      <div className="flex items-center justify-between px-5 pb-5 pt-2">
+      {/* 底部单行：左「辅码」、右「更多」，上方细分隔线 */}
+      <div className="mx-5 mt-3 flex items-center justify-between border-t border-canvas-line pb-3.5 pt-2.5">
         <button
           disabled={!completed}
           onClick={(e) => {
@@ -292,12 +290,12 @@ export function ProjectCard({
             if (completed) onEditor()
           }}
           title={completed ? '辅码（点读码设置）' : '制作完成后可用'}
-          className={`group/btn flex flex-col items-center gap-1 transition-colors ${
-            completed ? 'cursor-pointer text-slate-500 hover:text-indigo-600' : 'cursor-not-allowed text-slate-300 opacity-40 grayscale'
+          className={`-ml-2.5 flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
+            completed ? 'cursor-pointer text-slate-600 hover:bg-canvas-fill hover:text-indigo-600' : 'cursor-not-allowed text-slate-300'
           }`}
         >
-          <QrCode size={16} className={completed ? 'text-slate-600 transition-colors group-hover/btn:text-indigo-500' : 'text-slate-400'} />
-          <span className="whitespace-nowrap text-[11px] font-medium">辅码</span>
+          <QrCode size={14} />
+          辅码
         </button>
         <CardMenu project={p} onAction={onAction} />
       </div>
@@ -339,20 +337,19 @@ function CardMenu({ project: p, onAction }: { project: BookProject; onAction: (a
       <button
         title="更多"
         onClick={() => setOpen((v) => !v)}
-        className="group/btn flex cursor-pointer flex-col items-center gap-1 text-slate-500 transition-colors hover:text-indigo-600"
+        className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-canvas-fill hover:text-slate-800"
       >
-        <MoreHorizontal size={16} className="text-slate-600 transition-colors group-hover/btn:text-indigo-500" />
-        <span className="whitespace-nowrap text-[11px] font-medium">更多</span>
+        <MoreHorizontal size={16} />
       </button>
       {open && (
-        <div className="absolute bottom-full right-0 z-50 mb-1 w-max min-w-[8rem] whitespace-nowrap rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+        <div className="absolute bottom-full right-0 z-50 mb-1 w-max min-w-[8rem] whitespace-nowrap rounded-xl border border-card-line bg-white py-1 shadow-lg">
           {visible.map(({ key, label, icon: Icon }) => (
-            <button key={key} onClick={() => pick(key)} className={`${itemCls} text-slate-700 hover:bg-slate-50`}>
+            <button key={key} onClick={() => pick(key)} className={`${itemCls} text-slate-700 hover:bg-canvas`}>
               <Icon size={14} />
               {label}
             </button>
           ))}
-          {visible.length > 0 && <div className="my-1 border-t border-slate-100" />}
+          {visible.length > 0 && <div className="my-1 border-t border-canvas-line" />}
           <button onClick={() => pick('delete')} className={`${itemCls} text-red-500 hover:bg-red-50`}>
             <Trash2 size={14} />
             删除项目
@@ -388,8 +385,8 @@ export function FolderCard({ folder, itemCount, selected, onOpen, onToggleSelect
     <div
       className={`group relative flex flex-col rounded-3xl border bg-white transition-all ${
         selected
-          ? 'border-indigo-600 ring-2 ring-indigo-100 ring-offset-2'
-          : 'border-[#3a352f]/25 hover:border-[#3a352f]/60 hover:shadow-md'
+          ? 'border-indigo-600 ring-2 ring-indigo-100 ring-offset-2 ring-offset-canvas'
+          : 'border-card-line hover:border-card-line-hover hover:shadow-md'
       }`}
     >
       <div onClick={onOpen} className="relative flex aspect-[16/10] cursor-pointer items-center justify-center rounded-t-3xl bg-amber-50/60">
@@ -410,19 +407,23 @@ export function FolderCard({ folder, itemCount, selected, onOpen, onToggleSelect
           {formatDate(folder.createdAt)}
         </span>
       </div>
-      <div className="flex items-start gap-2 px-5 pb-4 pt-3">
+      <div className="flex items-start gap-2 px-5 pb-4 pt-3.5">
         <div className="min-w-0 flex-1 cursor-pointer" onClick={onOpen}>
-          <div className="truncate text-xs font-bold uppercase tracking-wide text-slate-800" title={folder.name}>
+          <div className="truncate text-sm font-bold text-slate-900" title={folder.name}>
             {folder.name}
           </div>
-          <div className="mt-1.5 text-[11px] text-slate-400">文件夹{itemCount != null ? ` · ${itemCount} 项` : ''}</div>
+          <div className="mt-1 text-xs text-slate-500">文件夹{itemCount != null ? ` · ${itemCount} 项` : ''}</div>
         </div>
         <div ref={ref} className="relative shrink-0">
-          <button title="更多" onClick={() => setOpen((v) => !v)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
-            <MoreHorizontal size={18} />
+          <button
+            title="更多"
+            onClick={() => setOpen((v) => !v)}
+            className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-canvas-fill hover:text-slate-800"
+          >
+            <MoreHorizontal size={16} />
           </button>
           {open && (
-            <div className="absolute bottom-full right-0 z-30 mb-1 w-32 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-sm shadow-lg">
+            <div className="absolute bottom-full right-0 z-30 mb-1 w-32 overflow-hidden rounded-xl border border-card-line bg-white py-1 text-sm shadow-lg">
               {(
                 [
                   ['rename', '重命名'],
@@ -437,7 +438,7 @@ export function FolderCard({ folder, itemCount, selected, onOpen, onToggleSelect
                     setOpen(false)
                     onAction(k)
                   }}
-                  className={`block w-full px-3 py-1.5 text-left hover:bg-slate-50 ${k === 'delete' ? 'text-rose-600' : 'text-slate-700'}`}
+                  className={`block w-full px-3 py-1.5 text-left hover:bg-canvas ${k === 'delete' ? 'text-rose-600' : 'text-slate-700'}`}
                 >
                   {label}
                 </button>

@@ -9,13 +9,13 @@ interface Props {
   searchPlaceholder?: string
 }
 
-/** 顶栏：px-8 py-4、白色 80% 不透明 + 模糊、slate-200 下边框；搜索框 w-48 仅 md 及以上显示。 */
+/** 顶栏：px-8 py-4、画布底色 80% 不透明 + 模糊、画布线色下边框；搜索框 w-48 仅 md 及以上显示。 */
 export default function TopBar({ breadcrumb, search, onSearchChange, searchPlaceholder }: Props) {
   return (
-    <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/80 px-8 py-4 backdrop-blur">
+    <header className="sticky top-0 z-10 flex items-center justify-between border-b border-canvas-line bg-canvas/80 px-8 py-4 backdrop-blur">
       <div className="flex min-w-0 items-center gap-2 text-sm text-slate-500">{breadcrumb}</div>
       {onSearchChange && (
-        <label className="hidden w-48 items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 md:flex">
+        <label className="hidden w-48 items-center gap-2 rounded-full border border-card-line bg-white px-3 py-1.5 md:flex">
           <Search size={14} className="text-slate-400" />
           <input
             value={search}

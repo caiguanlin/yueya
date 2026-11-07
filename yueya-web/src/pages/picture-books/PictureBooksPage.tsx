@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ArrowDown, ArrowLeft, ArrowUp, BookOpen, ChevronRight, Download, FolderInput, FolderPlus, Plus, Trash2, Upload } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  ChevronRight,
+  Download,
+  FolderInput,
+  FolderPlus,
+  Plus,
+  Search,
+  Square,
+  SquareCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import { coursewareApi, folderApi, projectApi } from '../../api/books'
 import { bookActionApi } from '../../api/projectFiles'
 import type { BookFolder, BookProject } from '../../api/types'
-import TopBar from '../../layout/TopBar'
 import { FolderCard, ProjectCard, type CardAction } from './ProjectCard'
 import CreateBookDialog from './CreateBookDialog'
 import { MoveDialog, NameDialog, ProjectDetailDialog } from './WorkbenchDialogs'
@@ -77,8 +90,6 @@ export default function PictureBooksPage() {
     const t = setInterval(load, 3000)
     return () => clearInterval(t)
   }, [hasRunning, load])
-
-  const currentFolder = folderId ? folders.find((f) => f.id === folderId) : undefined
 
   const childFolders = useMemo(() => {
     const list = searching
@@ -269,52 +280,139 @@ export default function PictureBooksPage() {
   const exportableSelected =
     [...selectedProjects].some((id) => projects?.find((p) => p.id === id)?.status === 'completed') || selectedFolders.size > 0
 
-  const breadcrumb = (
-    <>
-      <Link to="/picture-books" className={crumbs.length || searching ? 'hover:text-slate-800' : 'font-bold text-slate-800'}>
-        绘本书籍
+  // 工具栏左侧的地点：根目录只有「工作台」，进文件夹后变成路径，末级加粗；搜索时末级显示关键词
+  const crumbLink = 'truncate text-slate-500 transition-colors hover:text-slate-800'
+  const crumbCurrent = 'truncate font-bold text-slate-900'
+  const atRoot = crumbs.length === 0 && !searching
+  const location = (
+    <nav className="flex min-w-0 items-center gap-1.5 text-xl leading-none" aria-label="当前位置">
+      <Link to="/picture-books" className={`shrink-0 ${atRoot ? crumbCurrent : crumbLink}`}>
+        工作台
       </Link>
       {crumbs.map((f, i) => (
-        <span key={f.id} className="flex min-w-0 items-center gap-2">
-          <ChevronRight size={14} className="shrink-0" />
-          <Link
-            to={`/picture-books/folder/${f.id}`}
-            className={`truncate ${i === crumbs.length - 1 && !searching ? 'font-bold text-slate-800' : 'hover:text-slate-800'}`}
-          >
+        <span key={f.id} className="flex min-w-0 items-center gap-1.5">
+          <ChevronRight size={18} className="shrink-0 text-slate-300" />
+          <Link to={`/picture-books/folder/${f.id}`} className={i === crumbs.length - 1 && !searching ? crumbCurrent : crumbLink}>
             {f.name}
           </Link>
         </span>
       ))}
       {searching && (
-        <span className="flex items-center gap-2">
-          <ChevronRight size={14} />
-          <span className="font-bold text-slate-800">搜索“{kw}”</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ChevronRight size={18} className="shrink-0 text-slate-300" />
+          <span className={crumbCurrent}>搜索“{kw}”</span>
         </span>
       )}
-    </>
+    </nav>
   )
 
-  const btn = 'flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-50'
+  // 幽灵按钮：xl 以下只留图标，避免 1024 宽时工具栏折行
+  const ghost =
+    'flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm text-slate-600 transition-colors hover:bg-canvas-fill disabled:opacity-50 xl:px-4'
   const actionButtons = (
-    <>
-      <button disabled={busy === 'import'} onClick={() => importInput.current?.click()} className={btn}>
-        <Upload size={16} /> {busy === 'import' ? '导入中…' : '导入课件'}
+    <div className="flex shrink-0 items-center gap-1">
+      <button disabled={busy === 'import'} onClick={() => importInput.current?.click()} className={ghost} title="导入课件">
+        <Upload size={16} />
+        <span className="hidden xl:inline">{busy === 'import' ? '导入中…' : '导入课件'}</span>
       </button>
-      <button onClick={() => setModal({ kind: 'newFolder' })} className={btn}>
-        <FolderPlus size={16} /> 新建文件夹
+      <button onClick={() => setModal({ kind: 'newFolder' })} className={ghost} title="新建文件夹">
+        <FolderPlus size={16} />
+        <span className="hidden xl:inline">新建文件夹</span>
       </button>
       <button
         onClick={() => setCreateOpen(true)}
-        className="flex items-center gap-1.5 rounded-full bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-indigo-700"
+        className="ml-2 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-indigo-600 px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
       >
         <Plus size={16} /> 制作项目
       </button>
-    </>
+    </div>
+  )
+
+  // 选中后替换右侧动作区
+  const batchBar = (
+    <div className="flex shrink-0 items-center gap-1 rounded-full bg-indigo-50 px-2 py-1 text-sm text-indigo-700">
+      <span className="px-2 font-bold">已选 {selectedCount} 项</span>
+      <button
+        disabled={!exportableSelected || busy === 'export'}
+        onClick={() => exportCourseware([...selectedProjects], [...selectedFolders])}
+        title={exportableSelected ? '导出为课件包' : '仅已完成的项目可导出'}
+        className="flex items-center gap-1 rounded-full px-3 py-1 hover:bg-indigo-100 disabled:opacity-40"
+      >
+        <Download size={14} /> {busy === 'export' ? '导出中…' : '导出课件'}
+      </button>
+      <button
+        onClick={() => setModal({ kind: 'move', projectIds: [...selectedProjects], folderIds: [...selectedFolders] })}
+        className="flex items-center gap-1 rounded-full px-3 py-1 hover:bg-indigo-100"
+      >
+        <FolderInput size={14} /> 移动
+      </button>
+      <button
+        disabled={busy === 'delete'}
+        onClick={() => deleteItems([...selectedProjects], [...selectedFolders])}
+        className="flex items-center gap-1 rounded-full px-3 py-1 text-rose-700 hover:bg-rose-50"
+      >
+        <Trash2 size={14} /> 删除
+      </button>
+      <button onClick={clearSelection} className="rounded-full px-3 py-1 text-slate-600 hover:bg-indigo-100">
+        取消
+      </button>
+    </div>
   )
 
   return (
     <>
-      <TopBar breadcrumb={breadcrumb} search={keyword} onSearchChange={setKeyword} searchPlaceholder="搜索绘本 / 文件夹..." />
+      {/* 一行工具栏：地点 · 搜索 · 排序 · 全选 ｜ 动作。与下方网格共用 max-w-7xl 容器对齐；底色同画布，滚动时只靠下边线分层 */}
+      <header className="sticky top-0 z-10 border-b border-canvas-line bg-canvas/85 backdrop-blur">
+        <div className="mx-auto flex h-16 w-full max-w-7xl items-center gap-2 px-8 xl:gap-3">
+          {location}
+
+          {/* 搜索框可收缩到 96px，窄屏下让位给面包屑或批量操作条 */}
+          <label className="ml-3 flex h-9 w-44 min-w-24 shrink items-center gap-2 rounded-full border border-card-line bg-white px-3.5 text-slate-400 focus-within:border-card-line-hover xl:w-64">
+            <Search size={15} className="shrink-0" />
+            <input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜索绘本 / 文件夹"
+              className="w-full min-w-0 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
+            />
+          </label>
+
+          {/* 原版顺序是 名称、日期，默认按日期降序 */}
+          <div className="flex h-8 shrink-0 items-center gap-0.5 rounded-full bg-canvas-fill p-[3px]">
+            {(['title', 'createdAt'] as const).map((k) => (
+              <button
+                key={k}
+                onClick={() => toggleSort(k)}
+                className={`flex h-full items-center gap-1 rounded-full px-3 text-[13px] transition-colors ${
+                  sort === k ? 'bg-white font-semibold text-slate-800 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+                }`}
+              >
+                {k === 'createdAt' ? '日期' : '名称'}
+                {sort === k && (order === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+              </button>
+            ))}
+          </div>
+
+          <button
+            disabled={totalItems === 0}
+            onClick={() => {
+              if (allSelected) clearSelection()
+              else {
+                setSelectedProjects(new Set(allProjectIds))
+                setSelectedFolders(new Set(allFolderIds))
+              }
+            }}
+            title={allSelected ? '取消全选' : '全选'}
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-slate-500 transition-colors hover:bg-canvas-fill hover:text-slate-700 disabled:opacity-40 disabled:hover:bg-transparent"
+          >
+            {allSelected ? <SquareCheck size={15} className="text-indigo-600" /> : <Square size={15} />}
+            <span className="hidden xl:inline">{allSelected ? '取消全选' : '全选'}</span>
+          </button>
+
+          <div className="ml-auto shrink-0">{selectedCount > 0 ? batchBar : actionButtons}</div>
+        </div>
+      </header>
+
       <input
         ref={importInput}
         type="file"
@@ -327,84 +425,7 @@ export default function PictureBooksPage() {
       />
 
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-7xl p-8 pb-20">
-          <div className="mb-6 flex flex-wrap items-center gap-3">
-            {folderId && !searching && (
-              <button
-                onClick={() =>
-                  navigate(currentFolder?.parentId ? `/picture-books/folder/${currentFolder.parentId}` : '/picture-books')
-                }
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                title="返回上一级"
-              >
-                <ArrowLeft size={16} />
-              </button>
-            )}
-            <h1 className="mr-2 truncate text-xl font-bold text-slate-800">
-              {searching ? '搜索结果' : (currentFolder?.name ?? '工作台')}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2">{actionButtons}</div>
-          </div>
-
-          <div className="mb-5 flex flex-wrap items-center gap-2 text-sm">
-            {/* 原版顺序是 名称、日期，默认按日期降序 */}
-            {(['title', 'createdAt'] as const).map((k) => (
-              <button
-                key={k}
-                onClick={() => toggleSort(k)}
-                className={`flex items-center gap-1 rounded-full px-3 py-1.5 ${
-                  sort === k ? 'bg-slate-800 text-white' : 'text-slate-500 hover:bg-slate-100'
-                }`}
-              >
-                {k === 'createdAt' ? '日期' : '名称'}
-                {sort === k && (order === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-              </button>
-            ))}
-            <button
-              disabled={totalItems === 0}
-              onClick={() => {
-                if (allSelected) clearSelection()
-                else {
-                  setSelectedProjects(new Set(allProjectIds))
-                  setSelectedFolders(new Set(allFolderIds))
-                }
-              }}
-              className="rounded-full px-3 py-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-40"
-            >
-              {allSelected ? '取消全选' : '全选'}
-            </button>
-
-            {selectedCount > 0 && (
-              <div className="ml-auto flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-1 text-indigo-700">
-                <span className="px-2 font-bold">已选 {selectedCount} 项</span>
-                <button
-                  disabled={!exportableSelected || busy === 'export'}
-                  onClick={() => exportCourseware([...selectedProjects], [...selectedFolders])}
-                  title={exportableSelected ? '导出为课件包' : '仅已完成的项目可导出'}
-                  className="flex items-center gap-1 rounded-full px-3 py-1 hover:bg-indigo-100 disabled:opacity-40"
-                >
-                  <Download size={14} /> {busy === 'export' ? '导出中…' : '导出课件'}
-                </button>
-                <button
-                  onClick={() => setModal({ kind: 'move', projectIds: [...selectedProjects], folderIds: [...selectedFolders] })}
-                  className="flex items-center gap-1 rounded-full px-3 py-1 hover:bg-indigo-100"
-                >
-                  <FolderInput size={14} /> 移动
-                </button>
-                <button
-                  disabled={busy === 'delete'}
-                  onClick={() => deleteItems([...selectedProjects], [...selectedFolders])}
-                  className="flex items-center gap-1 rounded-full px-3 py-1 text-rose-600 hover:bg-rose-50"
-                >
-                  <Trash2 size={14} /> 删除
-                </button>
-                <button onClick={clearSelection} className="rounded-full px-3 py-1 text-slate-500 hover:bg-indigo-100">
-                  取消
-                </button>
-              </div>
-            )}
-          </div>
-
+        <div className="mx-auto w-full max-w-7xl px-8 pb-20 pt-7">
           {error && (
             <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-600">{error}</div>
           )}
@@ -415,7 +436,7 @@ export default function PictureBooksPage() {
           {sortedProjects === null ? (
             <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
               {Array.from({ length: 4 }, (_, i) => (
-                <div key={i} className="h-48 animate-pulse rounded-3xl bg-slate-200" />
+                <div key={i} className="h-48 animate-pulse rounded-3xl bg-canvas-skeleton" />
               ))}
             </div>
           ) : isEmpty ? (
@@ -425,14 +446,14 @@ export default function PictureBooksPage() {
                 <BookOpen size={36} className="text-indigo-400" />
               </div>
               <h2 className="text-lg font-bold text-slate-800">{searching ? '没有找到匹配的内容' : '还没有绘本，开始创作吧'}</h2>
-              <p className="mt-2 max-w-sm text-sm text-slate-400">
+              <p className="mt-2 max-w-sm text-sm text-slate-500">
                 {searching ? '换个关键词试试，书名、简介、画风都可以搜索。' : '可以先新建文件夹整理素材，也可以直接制作一本绘本项目。'}
               </p>
               {!searching && (
                 <div className="mt-6 flex items-center gap-3">
                   <button
                     onClick={() => setModal({ kind: 'newFolder' })}
-                    className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-600 transition-all hover:border-indigo-200 hover:text-indigo-600"
+                    className="flex items-center gap-1.5 rounded-full border border-card-line bg-white px-4 py-2 text-sm font-semibold text-slate-600 transition-all hover:border-indigo-200 hover:text-indigo-600"
                   >
                     <FolderPlus size={16} /> 新建文件夹
                   </button>

@@ -1,14 +1,31 @@
 @import "tailwindcss";
 
 @theme {
-  /* 应用侧栏和登录页左侧：参考 SubHero 的中性浅灰，和内容区同属冷灰白 */
-  --color-sidebar: #f7f7f8;
-  --color-sidebar-border: #e5e7eb;
-  --color-sidebar-active: #e8e8eb;
-  --color-sidebar-text: #16191f;
-  --color-sidebar-muted: #4a4d54;
-  --color-sidebar-icon: #5f636a;
-  --color-sidebar-version: #6b6f76;
+  /* 应用外壳用暖纸张灰阶，与编辑器设置栏（#faf9f6 / #e8e4dc / #f0ede6）同一家族。
+     三层明度：侧栏亚麻底 → 内容区米白画布 → 白色卡片，卡片不再靠深描边撑边界。 */
+  /* 侧栏（登录页左栏复用）：比画布暗一档，退成面板；激活项白底，与卡片同是「白纸」 */
+  --color-sidebar: #f1eee8;
+  --color-sidebar-border: #e4dfd6;
+  --color-sidebar-active: #ffffff;
+  --color-sidebar-text: #1f1b16;
+  --color-sidebar-muted: #5b554c;
+  --color-sidebar-icon: #6f685e;
+  --color-sidebar-version: #6f6960;
+  /* 内容区画布：粘性工具栏与滚动区共用底色；line 分隔、fill 做分段控件和悬停底、skeleton 做骨架屏 */
+  --color-canvas: #faf9f6;
+  --color-canvas-line: #e8e4dc;
+  --color-canvas-fill: #eeebe4;
+  --color-canvas-skeleton: #e4dfd6;
+  /* 卡片描边：静止时轻一档的暖灰，悬停时加深 */
+  --color-card-line: #dcd7cc;
+  --color-card-line-hover: #c4bdb0;
+  /* 外壳文字：与侧栏同一套暖墨色，替代工作台里的 slate 冷灰文字
+     ink 标题 / ink-muted 正文与按钮 / ink-soft 次要信息 / ink-faint 占位与弱图标 / ink-ghost 禁用与分隔符 */
+  --color-ink: #1f1b16;
+  --color-ink-muted: #4f4a43;
+  --color-ink-soft: #6f685e;
+  --color-ink-faint: #9c958a;
+  --color-ink-ghost: #c4bdb0;
 }
 
 html,
