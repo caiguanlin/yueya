@@ -13,10 +13,10 @@ interface Props {
 export default function TopBar({ breadcrumb, search, onSearchChange, searchPlaceholder }: Props) {
   return (
     <header className="sticky top-0 z-10 flex items-center justify-between border-b border-canvas-line bg-canvas/80 px-8 py-4 backdrop-blur">
-      <div className="flex min-w-0 items-center gap-2 text-sm text-slate-500">{breadcrumb}</div>
+      <div className="flex min-w-0 items-center gap-2 text-sm text-ink-soft">{breadcrumb}</div>
       {onSearchChange && (
         <label className="hidden w-48 items-center gap-2 rounded-full border border-card-line bg-white px-3 py-1.5 md:flex">
-          <Search size={14} className="text-slate-400" />
+          <Search size={14} className="text-ink-faint" />
           <input
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}

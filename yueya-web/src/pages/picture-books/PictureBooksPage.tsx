@@ -281,8 +281,8 @@ export default function PictureBooksPage() {
     [...selectedProjects].some((id) => projects?.find((p) => p.id === id)?.status === 'completed') || selectedFolders.size > 0
 
   // 工具栏左侧的地点：根目录只有「工作台」，进文件夹后变成路径，末级加粗；搜索时末级显示关键词
-  const crumbLink = 'truncate text-slate-500 transition-colors hover:text-slate-800'
-  const crumbCurrent = 'truncate font-bold text-slate-900'
+  const crumbLink = 'truncate text-ink-soft transition-colors hover:text-ink'
+  const crumbCurrent = 'truncate font-bold text-ink'
   const atRoot = crumbs.length === 0 && !searching
   const location = (
     <nav className="flex min-w-0 items-center gap-1.5 text-xl leading-none" aria-label="当前位置">
@@ -291,7 +291,7 @@ export default function PictureBooksPage() {
       </Link>
       {crumbs.map((f, i) => (
         <span key={f.id} className="flex min-w-0 items-center gap-1.5">
-          <ChevronRight size={18} className="shrink-0 text-slate-300" />
+          <ChevronRight size={18} className="shrink-0 text-ink-ghost" />
           <Link to={`/picture-books/folder/${f.id}`} className={i === crumbs.length - 1 && !searching ? crumbCurrent : crumbLink}>
             {f.name}
           </Link>
@@ -299,7 +299,7 @@ export default function PictureBooksPage() {
       ))}
       {searching && (
         <span className="flex min-w-0 items-center gap-1.5">
-          <ChevronRight size={18} className="shrink-0 text-slate-300" />
+          <ChevronRight size={18} className="shrink-0 text-ink-ghost" />
           <span className={crumbCurrent}>搜索“{kw}”</span>
         </span>
       )}
@@ -308,7 +308,7 @@ export default function PictureBooksPage() {
 
   // 幽灵按钮：xl 以下只留图标，避免 1024 宽时工具栏折行
   const ghost =
-    'flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm text-slate-600 transition-colors hover:bg-canvas-fill disabled:opacity-50 xl:px-4'
+    'flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm text-ink-muted transition-colors hover:bg-canvas-fill disabled:opacity-50 xl:px-4'
   const actionButtons = (
     <div className="flex shrink-0 items-center gap-1">
       <button disabled={busy === 'import'} onClick={() => importInput.current?.click()} className={ghost} title="导入课件">
@@ -353,7 +353,7 @@ export default function PictureBooksPage() {
       >
         <Trash2 size={14} /> 删除
       </button>
-      <button onClick={clearSelection} className="rounded-full px-3 py-1 text-slate-600 hover:bg-indigo-100">
+      <button onClick={clearSelection} className="rounded-full px-3 py-1 text-ink-muted hover:bg-indigo-100">
         取消
       </button>
     </div>
@@ -367,13 +367,13 @@ export default function PictureBooksPage() {
           {location}
 
           {/* 搜索框可收缩到 96px，窄屏下让位给面包屑或批量操作条 */}
-          <label className="ml-3 flex h-9 w-44 min-w-24 shrink items-center gap-2 rounded-full border border-card-line bg-white px-3.5 text-slate-400 focus-within:border-card-line-hover xl:w-64">
+          <label className="ml-3 flex h-9 w-44 min-w-24 shrink items-center gap-2 rounded-full border border-card-line bg-white px-3.5 text-ink-faint focus-within:border-card-line-hover xl:w-64">
             <Search size={15} className="shrink-0" />
             <input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               placeholder="搜索绘本 / 文件夹"
-              className="w-full min-w-0 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
+              className="w-full min-w-0 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint"
             />
           </label>
 
@@ -384,7 +384,7 @@ export default function PictureBooksPage() {
                 key={k}
                 onClick={() => toggleSort(k)}
                 className={`flex h-full items-center gap-1 rounded-full px-3 text-[13px] transition-colors ${
-                  sort === k ? 'bg-white font-semibold text-slate-800 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+                  sort === k ? 'bg-white font-semibold text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 {k === 'createdAt' ? '日期' : '名称'}
@@ -403,7 +403,7 @@ export default function PictureBooksPage() {
               }
             }}
             title={allSelected ? '取消全选' : '全选'}
-            className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-slate-500 transition-colors hover:bg-canvas-fill hover:text-slate-700 disabled:opacity-40 disabled:hover:bg-transparent"
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-ink-soft transition-colors hover:bg-canvas-fill hover:text-ink-muted disabled:opacity-40 disabled:hover:bg-transparent"
           >
             {allSelected ? <SquareCheck size={15} className="text-indigo-600" /> : <Square size={15} />}
             <span className="hidden xl:inline">{allSelected ? '取消全选' : '全选'}</span>
@@ -445,15 +445,15 @@ export default function PictureBooksPage() {
               <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-indigo-50">
                 <BookOpen size={36} className="text-indigo-400" />
               </div>
-              <h2 className="text-lg font-bold text-slate-800">{searching ? '没有找到匹配的内容' : '还没有绘本，开始创作吧'}</h2>
-              <p className="mt-2 max-w-sm text-sm text-slate-500">
+              <h2 className="text-lg font-bold text-ink">{searching ? '没有找到匹配的内容' : '还没有绘本，开始创作吧'}</h2>
+              <p className="mt-2 max-w-sm text-sm text-ink-soft">
                 {searching ? '换个关键词试试，书名、简介、画风都可以搜索。' : '可以先新建文件夹整理素材，也可以直接制作一本绘本项目。'}
               </p>
               {!searching && (
                 <div className="mt-6 flex items-center gap-3">
                   <button
                     onClick={() => setModal({ kind: 'newFolder' })}
-                    className="flex items-center gap-1.5 rounded-full border border-card-line bg-white px-4 py-2 text-sm font-semibold text-slate-600 transition-all hover:border-indigo-200 hover:text-indigo-600"
+                    className="flex items-center gap-1.5 rounded-full border border-card-line bg-white px-4 py-2 text-sm font-semibold text-ink-muted transition-all hover:border-indigo-200 hover:text-indigo-600"
                   >
                     <FolderPlus size={16} /> 新建文件夹
                   </button>

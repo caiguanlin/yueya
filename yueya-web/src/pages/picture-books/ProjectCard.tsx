@@ -270,14 +270,14 @@ export function ProjectCard({
         {/* 标题行右侧"原创"徽标：绘本卡片固定显示（无条件） */}
         <div className="flex items-center gap-2">
           <div
-            className="min-w-0 flex-1 truncate text-sm font-bold text-slate-900 transition-colors group-hover:text-indigo-600"
+            className="min-w-0 flex-1 truncate text-sm font-bold text-ink transition-colors group-hover:text-indigo-600"
             title={p.title}
           >
             {p.title}
           </div>
           <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-px text-[10px] font-bold tracking-wider text-indigo-600">原创</span>
         </div>
-        <div className={`mt-1 truncate text-xs ${completed ? 'text-slate-500' : 'text-slate-400'}`} title={projectStats(p)}>
+        <div className={`mt-1 truncate text-xs ${completed ? 'text-ink-soft' : 'text-ink-faint'}`} title={projectStats(p)}>
           {projectStats(p)}
         </div>
       </div>
@@ -291,7 +291,7 @@ export function ProjectCard({
           }}
           title={completed ? '辅码（点读码设置）' : '制作完成后可用'}
           className={`-ml-2.5 flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
-            completed ? 'cursor-pointer text-slate-600 hover:bg-canvas-fill hover:text-indigo-600' : 'cursor-not-allowed text-slate-300'
+            completed ? 'cursor-pointer text-ink-muted hover:bg-canvas-fill hover:text-indigo-600' : 'cursor-not-allowed text-ink-ghost'
           }`}
         >
           <QrCode size={14} />
@@ -337,14 +337,14 @@ function CardMenu({ project: p, onAction }: { project: BookProject; onAction: (a
       <button
         title="更多"
         onClick={() => setOpen((v) => !v)}
-        className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-canvas-fill hover:text-slate-800"
+        className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-canvas-fill hover:text-ink"
       >
         <MoreHorizontal size={16} />
       </button>
       {open && (
         <div className="absolute bottom-full right-0 z-50 mb-1 w-max min-w-[8rem] whitespace-nowrap rounded-xl border border-card-line bg-white py-1 shadow-lg">
           {visible.map(({ key, label, icon: Icon }) => (
-            <button key={key} onClick={() => pick(key)} className={`${itemCls} text-slate-700 hover:bg-canvas`}>
+            <button key={key} onClick={() => pick(key)} className={`${itemCls} text-ink-muted hover:bg-canvas`}>
               <Icon size={14} />
               {label}
             </button>
@@ -403,22 +403,22 @@ export function FolderCard({ folder, itemCount, selected, onOpen, onToggleSelect
         >
           {selected && <Check size={14} strokeWidth={3} />}
         </button>
-        <span className="absolute bottom-3 left-4 rounded-md bg-white/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+        <span className="absolute bottom-3 left-4 rounded-md bg-white/80 px-1.5 py-0.5 text-[11px] font-medium text-ink-muted">
           {formatDate(folder.createdAt)}
         </span>
       </div>
       <div className="flex items-start gap-2 px-5 pb-4 pt-3.5">
         <div className="min-w-0 flex-1 cursor-pointer" onClick={onOpen}>
-          <div className="truncate text-sm font-bold text-slate-900" title={folder.name}>
+          <div className="truncate text-sm font-bold text-ink" title={folder.name}>
             {folder.name}
           </div>
-          <div className="mt-1 text-xs text-slate-500">文件夹{itemCount != null ? ` · ${itemCount} 项` : ''}</div>
+          <div className="mt-1 text-xs text-ink-soft">文件夹{itemCount != null ? ` · ${itemCount} 项` : ''}</div>
         </div>
         <div ref={ref} className="relative shrink-0">
           <button
             title="更多"
             onClick={() => setOpen((v) => !v)}
-            className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-canvas-fill hover:text-slate-800"
+            className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition-colors hover:bg-canvas-fill hover:text-ink"
           >
             <MoreHorizontal size={16} />
           </button>
@@ -438,7 +438,7 @@ export function FolderCard({ folder, itemCount, selected, onOpen, onToggleSelect
                     setOpen(false)
                     onAction(k)
                   }}
-                  className={`block w-full px-3 py-1.5 text-left hover:bg-canvas ${k === 'delete' ? 'text-rose-600' : 'text-slate-700'}`}
+                  className={`block w-full px-3 py-1.5 text-left hover:bg-canvas ${k === 'delete' ? 'text-rose-600' : 'text-ink-muted'}`}
                 >
                   {label}
                 </button>
