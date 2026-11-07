@@ -263,7 +263,8 @@ def line_ocr_mapping(ocr: dict[str, Any], lrc_rows: list[dict[str, Any]], alignm
             "entries": entries}
 
 
-PRESERVED_KEYS = ("manualRanges", "excludedBoxKeys", "repeatCounts", "boxOverrides")
+# 重对齐时保留编辑器写入的手动设置；codeOffsets 是已分配的码值偏移，丢了会让导出码值整体变动
+PRESERVED_KEYS = ("manualRanges", "excludedBoxKeys", "repeatCounts", "boxOverrides", "codeOffsets")
 
 
 def merge_preserved(new: dict[str, Any], old: dict[str, Any] | None) -> dict[str, Any]:

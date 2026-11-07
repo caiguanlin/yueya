@@ -21,7 +21,9 @@ import {
   OCR_PX_PER_MM,
   buildBoxes,
   clampBox,
+  clearCodeOffsets,
   customCrop,
+  describeOverlaps,
   effectiveRange,
   loadEditorData,
   newRegion,
@@ -317,6 +319,37 @@ export default function EditorPage() {
   const sel = boxes.find((b) => b.key === selKey) ?? null
   // 与 worker 导出相同的区域规划与码值分配，供点阵预览和「显示码值」使用
   const plan = useMemo(() => (data ? planCodes(mode, data) : null), [data, mode])
+
+  // 新区域一经分配码值就记进 alignment.codeOffsets，之后删框、改组都不再变动，随下次「保存」落盘。
+  // 分配本身是确定性的（worker 对同样的文件算出同样的码），所以这里只写内存、不标脏
+  useEffect(() => {
+    if (!plan || !Object.keys(plan.newOffsets).length) return
+    setData((d) => (d ? { ...d, alignment: { ...d.alignment, codeOffsets: { ...(d.alignment.codeOffsets ?? {}), ...plan.newOffsets } } } : d))
+  }, [plan])
+
+  /** 清空已分配的码值，全部区域从内容起始码重新按顺序编码 */
+  const renumberCodes = useCallback(() => update((d) => ({ ...d, alignment: clearCodeOffsets(d.alignment) })), [update])
+
+  /** 顶栏重叠提示当前定位到第几处（0 起始），重叠列表变化时回到第一处 */
+  const [conflictIdx, setConflictIdx] = useState(0)
+  const conflicts = plan?.conflicts ?? []
+  useEffect(() => setConflictIdx(0), [conflicts.length])
+  /** 待滚动到的重叠序号；选中框会在底部挂出音轨、画布变矮，所以等重新渲染后再滚，n 让同一处可重复触发 */
+  const [conflictScroll, setConflictScroll] = useState<{ i: number; n: number } | null>(null)
+  useEffect(() => {
+    if (!conflictScroll) return
+    scrollRef.current?.querySelector(`[data-conflict="${conflictScroll.i}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [conflictScroll])
+  /** 滚到第 i 处重叠的交集处，并选中面积较小的那个区域的框（更可能是要挪的那个） */
+  const goConflict = (i: number) => {
+    const c = conflicts[i]
+    if (!c) return
+    setConflictIdx(i)
+    const smaller = c.a.box.width * c.a.box.height <= c.b.box.width * c.b.box.height ? c.a : c.b
+    const key = smaller.boxKey.endsWith(':page') ? null : smaller.memberKeys[0]
+    setSelKey(key ?? null)
+    setConflictScroll({ i, n: Date.now() })
+  }
 
   // 选中别的框（列表定位、Esc 等）时作废上一次点击的试听请求，避免重新挂载音轨时误播
   useEffect(() => {
@@ -1007,18 +1040,33 @@ export default function EditorPage() {
         </button>
         <button
           onClick={() => setShowExport(true)}
-          disabled={!data?.aux.enabled}
-          title={data?.aux.enabled ? '' : '请先开启「辅码开关」'}
+          // 区域重叠或码值超限时 worker 导出必定报错，这里直接禁用
+          disabled={!data?.aux.enabled || !!plan?.error || conflicts.length > 0}
+          title={!data?.aux.enabled ? '请先开启「辅码开关」' : conflicts.length ? '有铺码区域重叠，请先调整' : plan?.error ? '内容码超出上限，请先处理' : ''}
           className={`flex items-center gap-1 rounded-md px-3 py-1.5 text-xs transition-colors ${
             // 禁用态照原构建 J@3855358：text-slate-400 bg-slate-100 cursor-not-allowed，非 indigo 加透明度
-            data?.aux.enabled ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'cursor-not-allowed bg-slate-100 text-slate-400'
+            data?.aux.enabled && !plan?.error && !conflicts.length ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'cursor-not-allowed bg-slate-100 text-slate-400'
           }`}
         >
           <Share2 size={14} /> 导出点读包
         </button>
         {showExport && <ExportPanel projectId={id} beforeExport={() => (dirty ? save() : Promise.resolve())} onClose={() => setShowExport(false)} />}
-        {data?.aux.enabled && plan?.error && (
-          <div className="absolute top-full right-4 z-30 mt-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700">{plan.error}</div>
+        {data?.aux.enabled && (plan?.error || conflicts.length > 0) && (
+          <div className="absolute top-full right-4 z-30 mt-1 flex flex-col items-end gap-1">
+            {plan?.error && <div className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700">{plan.error}</div>}
+            {conflicts.length > 0 && (
+              <div className="flex items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs text-rose-700">
+                <span className="max-w-[26rem] truncate" title={describeOverlaps(conflicts, 50)}>{describeOverlaps(conflicts)}</span>
+                <span className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+                  <button onClick={() => goConflict((conflictIdx - 1 + conflicts.length) % conflicts.length)} title="上一处" className="rounded px-1 hover:bg-rose-100">‹</button>
+                  <button onClick={() => goConflict(conflictIdx)} title="定位到这一处" className="rounded px-1 font-bold hover:bg-rose-100">
+                    {conflictIdx + 1}/{conflicts.length}
+                  </button>
+                  <button onClick={() => goConflict((conflictIdx + 1) % conflicts.length)} title="下一处" className="rounded px-1 hover:bg-rose-100">›</button>
+                </span>
+              </div>
+            )}
+          </div>
         )}
       </header>
 
@@ -1033,10 +1081,12 @@ export default function EditorPage() {
             audioMode={mode}
             tool={tool}
             onTool={setTool}
-            onChange={(aux) => update((d) => ({ ...d, aux }))}
+            // 换辅码粒度后区域集合整个换掉，旧码值没有可沿用的对象，清空后从内容起始码重编
+            onChange={(aux) => update((d) => ({ ...d, aux, alignment: aux.level === d.aux.level ? d.alignment : clearCodeOffsets(d.alignment) }))}
             bookPageMm={sizes[0] ? { w: Math.round((sizes[0].width * 25.4) / 144), h: Math.round((sizes[0].height * 25.4) / 144) } : null}
             showCodes={showCodes}
             onShowCodes={setShowCodes}
+            onRenumber={renumberCodes}
           />
 
           {mode === 'multi' && data.mapping && (
@@ -1125,6 +1175,22 @@ export default function EditorPage() {
                             整页 无音频
                           </div>
                         )}
+                        {/* 区域重叠：交集画红色斜纹，导出时这块会印上两套码点、点读笔读不出，必须调开 */}
+                        {data.aux.enabled &&
+                          conflicts.map((c, i) =>
+                            c.pageIndex === page ? (
+                              <div
+                                key={`${c.a.boxKey}|${c.b.boxKey}`}
+                                data-conflict={i}
+                                className={`pointer-events-none absolute z-30 border-2 border-rose-500 ${i === conflictIdx ? 'shadow-[0_0_0_3px_rgba(244,63,94,.35)]' : ''}`}
+                                style={{ ...boxStyle(c.box, ratio), backgroundImage: 'repeating-linear-gradient(135deg, rgba(244,63,94,.45) 0 3px, transparent 3px 8px)' }}
+                              >
+                                <span className="absolute top-full left-0 mt-0.5 rounded bg-rose-600 px-1 text-[10px] leading-3 whitespace-nowrap text-white">
+                                  重叠 {c.a.code} / {c.b.code}
+                                </span>
+                              </div>
+                            ) : null,
+                          )}
                         {showSticker && (
                           <EntrySticker
                             aux={data.aux}
@@ -1144,6 +1210,17 @@ export default function EditorPage() {
                           }}
                           style={{ pointerEvents: tool === 'select' ? 'auto' : 'none' }}
                         >
+                          {/* 一段一码时几个句框合成一个区域、共用一个码：画出合并后的区域（含点读面积）并只标一次码值，免得看成重复 */}
+                          {showCodes &&
+                            (plan?.regions ?? [])
+                              .filter((r) => r.pageIndex === page && r.memberKeys.length > 1 && !r.boxKey.endsWith(':page'))
+                              .map((r) => (
+                                <div key={r.boxKey} className="pointer-events-none absolute rounded-sm border border-dashed border-slate-500/70" style={boxStyle(r.box, ratio)}>
+                                  <span className="absolute -top-4 left-0 z-20 rounded bg-slate-800/85 px-1 text-[10px] leading-3 whitespace-nowrap text-white">
+                                    {r.code} · {r.memberKeys.length} 句
+                                  </span>
+                                </div>
+                              ))}
                           {(byPage.get(page) ?? []).map((b) => {
                             const active = b.key === selKey
                             const ex = excluded.has(b.key)
@@ -1153,7 +1230,8 @@ export default function EditorPage() {
                             // 所属导出区域：整页区域的点阵画在页面层，这里只画框级区域
                             const region = ex ? undefined : plan?.byBoxKey.get(b.key)
                             const boxRegion = region && !region.boxKey.endsWith(':page') ? region : undefined
-                            const code = showCodes ? boxRegion?.code : undefined
+                            // 多句合成的区域在上面的合并框上标码，句框自己不再重复标
+                            const code = showCodes && boxRegion && boxRegion.memberKeys.length === 1 ? boxRegion.code : undefined
                             const silent = showCodes && !ex && !region && !!plan?.noAudioKeys.has(b.key)
                             const color = ex
                               ? 'border-dashed border-slate-400 bg-slate-400/10'

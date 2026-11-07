@@ -78,6 +78,12 @@ export interface BookAlignment {
   excludedBoxKeys?: string[]
   repeatCounts?: Record<string, number>
   boxOverrides?: Record<string, Box>
+  /**
+   * 出码区域键（p<page>:s<i>、seg:<a>-<b>、p<page>:page、multi:<file>、custom:<id>）→ 内容码偏移，
+   * 码值 = contentStartCode + 偏移。偏移一经分配不再改动：删框不回收，新框从最大偏移之后续编，
+   * 导出的码值因此在反复编辑间保持稳定（点读笔不要求码值连续）。切换辅码粒度或点「重新编码」时清空。
+   */
+  codeOffsets?: Record<string, number>
   [k: string]: unknown
 }
 

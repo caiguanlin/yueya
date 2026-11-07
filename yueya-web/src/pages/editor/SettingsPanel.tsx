@@ -42,6 +42,8 @@ interface Props {
   /** 「显示码值」只影响预览，不写入 AuxCodeSettings */
   showCodes: boolean
   onShowCodes: (v: boolean) => void
+  /** 清空已分配的码值，全部区域从内容起始码重新按顺序编码 */
+  onRenumber: () => void
 }
 
 /** 文本数字框：输入时去掉非数字，失焦或 Enter 时解析、四舍五入并钳制到 [min, max] 后提交。 */
@@ -128,7 +130,7 @@ function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: 
   )
 }
 
-export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, bookPageMm, showCodes, onShowCodes }: Props) {
+export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, bookPageMm, showCodes, onShowCodes, onRenumber }: Props) {
   const [collapsed, setCollapsed] = useState(false)
   const [open, setOpen] = useState('page')
   const set = (patch: Partial<AuxCodeSettings>) => onChange(normalizeAuxCode({ ...aux, ...patch }))
@@ -279,6 +281,19 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
               <div className="text-[11px] text-slate-400">仅用于编辑预览</div>
             </div>
             <Switch checked={showCodes} onChange={onShowCodes} label="显示码值" />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-slate-700">码值编号</div>
+              <div className="text-[11px] leading-4 text-slate-400">每个区域独占一个码；删框不回收，新框续编</div>
+            </div>
+            <button
+              onClick={onRenumber}
+              title="清空已分配的码值，全部区域从内容起始码重新按顺序编码"
+              className="shrink-0 rounded-md border border-[#e8e4dc] bg-white px-2 py-1 text-xs text-slate-600 shadow-sm hover:border-slate-300"
+            >
+              重新编码
+            </button>
           </div>
           {audioMode === 'single' && (
             <Row label="插图辅码">

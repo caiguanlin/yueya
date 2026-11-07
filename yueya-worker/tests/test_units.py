@@ -53,28 +53,82 @@ def test_word_alignment_and_unmatched():
 
 def test_preserve_manual_keys():
     old = {"manualRanges": {"p1:s0": {"start": 1, "end": 2}}, "excludedBoxKeys": ["x"], "repeatCounts": {"a": 2},
-           "boxOverrides": {}, "alignments": []}
+           "boxOverrides": {}, "codeOffsets": {"p1:s0": 0}, "alignments": []}
     new = align.merge_preserved({"alignments": [1]}, old)
     assert new["manualRanges"] and new["excludedBoxKeys"] == ["x"] and new["alignments"] == [1]
+    assert new["codeOffsets"] == {"p1:s0": 0}  # 重对齐不丢码值
 
 
-def test_codes_dedup_and_limit():
+def test_codes_unique_per_region_and_limit():
     aux = export.normalize_aux({"level": "sentence"})
     book = _book(["One.", "Two.", "Three."])
     al = {"alignments": [{"sentenceIndex": 0, "start": 0, "end": 1}, {"sentenceIndex": 1, "start": 1, "end": 2},
                          {"sentenceIndex": 2, "start": -1, "end": -1}],
           "repeatCounts": {"p1:s1": 2}, "manualRanges": {"p1:s2": {"start": 0, "end": 1}}}
     regions = export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux)
-    regions, codes = export.assign_codes(regions, aux)
+    regions = export.assign_codes(regions, aux, al)
     by = {r["boxKey"]: r["code"] for r in regions}
-    assert by["p1:s0"] == 25001 and by["p1:s1"] == 25002 and by["p1:s2"] == 25001  # 手动时段与 s0 同键去重
+    # s2 的手动时段与 s0 完全相同，以前按音频去重共用一码；现在每个区域独占一码，从起始码依次累加
+    assert by == {"p1:s0": 25001, "p1:s1": 25002, "p1:s2": 25003}
     assert regions[1]["audioKey"].endswith("|x2")
-    aux["contentStartCode"] = 26000
+    aux["contentStartCode"] = 25999
     try:
-        export.assign_codes(export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux), aux)
+        export.assign_codes(export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux), aux, al)
         raise AssertionError("应超限")
     except export.ExportError:
         pass
+
+
+def test_codes_follow_persisted_offsets_and_never_recycle():
+    aux = export.normalize_aux({"level": "sentence"})
+    book = _book(["One.", "Two.", "Three.", "Four."])
+    al = {"alignments": [{"sentenceIndex": i, "start": i, "end": i + 1} for i in range(4)]}
+
+    def codes(extra):
+        regions = export.plan_regions({"audioMode": "single"}, book, {**al, **extra}, None, None, None, aux)
+        return {r["boxKey"]: r["code"] for r in export.assign_codes(regions, aux, {**al, **extra})}
+
+    assert codes({}) == {"p1:s0": 25001, "p1:s1": 25002, "p1:s2": 25003, "p1:s3": 25004}
+    # 编辑器已持久化 s0..s2 的偏移并删掉 s1：s2 仍是 25003（不前移），新出现的 s3 从最大偏移之后续编
+    saved = {"codeOffsets": {"p1:s0": 0, "p1:s1": 1, "p1:s2": 2}, "excludedBoxKeys": ["p1:s1"]}
+    assert codes(saved) == {"p1:s0": 25001, "p1:s2": 25003, "p1:s3": 25004}
+    # 恢复 s1 后拿回自己原来的码；偏移之间允许有空洞
+    assert codes({"codeOffsets": {"p1:s0": 0, "p1:s1": 1, "p1:s2": 2, "p1:s3": 7}}) == \
+        {"p1:s0": 25001, "p1:s1": 25002, "p1:s2": 25003, "p1:s3": 25008}
+    # 设为入口的句子改用入口码，它的偏移仍留着，其他句子不前移
+    aux_entry = export.normalize_aux({"level": "sentence", "entryBoxKey": "p1:s1"})
+    regions = export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux_entry)
+    full = {"codeOffsets": {"p1:s0": 0, "p1:s1": 1, "p1:s2": 2, "p1:s3": 3}}
+    by = {r["boxKey"]: r["code"] for r in export.assign_codes(regions, aux_entry, full)}
+    assert by == {"p1:s0": 25001, "p1:s1": 56001, "p1:s2": 25003, "p1:s3": 25004}
+    # 坏数据：两个键同一偏移时后者改分，非法值忽略
+    assert codes({"codeOffsets": {"p1:s0": 3, "p1:s1": 3, "p1:s2": -1, "p1:s3": "x"}}) == \
+        {"p1:s0": 25004, "p1:s1": 25005, "p1:s2": 25006, "p1:s3": 25007}
+
+
+def test_paragraph_keeps_code_when_members_change():
+    aux = export.normalize_aux({"level": "paragraph", "boxPadding": 0})
+    book = _book(["One.", "Two.", "Three.", "Four."])
+    al = {"alignments": [{"sentenceIndex": i, "start": i, "end": i + 1} for i in range(4)]}
+
+    def codes(extra):
+        full = {**al, **extra}
+        regions = export.plan_regions({"audioMode": "single"}, book, full, None, None, None, aux)
+        return {r["boxKey"]: r["code"] for r in export.assign_codes(regions, aux, full)}
+
+    assert codes({}) == {"seg:0-3": 25001}
+    saved = {"codeOffsets": {"seg:0-3": 0}}
+    # 删掉段首一句，段落键变成 seg:1-3，但覆盖同一批句子，沿用原码
+    assert codes({**saved, "excludedBoxKeys": ["p1:s0"]}) == {"seg:1-3": 25001}
+    # 把 s2 拖到右栏拆成三段：第一段继承原码，其余续编
+    assert codes({**saved, "boxOverrides": {"p1:s2": _bx(500, 60)}}) == {"seg:0-1": 25001, "p1:s2": 25002, "p1:s3": 25003}
+    # 已持久化给别的区域的偏移不会被新区域借走
+    assert codes({"codeOffsets": {"seg:0-3": 0, "p1:s3": 0}, "boxOverrides": {"p1:s3": _bx(500, 90)}}) == \
+        {"seg:0-2": 25002, "p1:s3": 25001}
+    # 自定义区域、整页区域没有句子区间，不继承
+    aux_page = export.normalize_aux({"level": "page"})
+    regions = export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux_page)
+    assert {r["boxKey"]: r["code"] for r in export.assign_codes(regions, aux_page, saved)} == {"p1:page": 25002}
 
 
 def test_custom_audio_crop_and_reuse():
@@ -89,8 +143,8 @@ def test_custom_audio_crop_and_reuse():
     regions = export.plan_regions({"audioMode": "single"}, book, al, None, None, custom, aux)
     assert regions[0]["audio"] == {"sourceFile": "custom-audio-a.mp3", "segments": [{"start": 1.0, "end": 2.5}]}
     assert regions[2]["audio"]["segments"] == []  # 无裁剪整段播放
-    regions, codes = export.assign_codes(regions, aux)
-    assert len({r["code"] for r in regions}) == 3  # 同一文件的不同裁剪分到不同码
+    regions = export.assign_codes(regions, aux)
+    assert len({r["code"] for r in regions}) == 3
     assert regions[0]["audioKey"] == "file:custom-audio-a.mp3@ranges:1.000-2.500"
     assert regions[2]["audioKey"] == "file:custom-audio-a.mp3"
 
@@ -159,8 +213,63 @@ def test_paragraph_honours_sentence_edits():
     assert regions[0]["audio"]["sourceFile"] == "custom-audio-a.mp3"
     # 设为入口的句子单独成段并用入口码
     aux = export.normalize_aux({"level": "paragraph", "boxPadding": 0, "entryBoxKey": "p1:s2"})
-    regions, _ = export.assign_codes(export.plan_regions({"audioMode": "single"}, book, base, None, None, None, aux), aux)
+    regions = export.assign_codes(export.plan_regions({"audioMode": "single"}, book, base, None, None, None, aux), aux, base)
     assert {r["boxKey"]: r["code"] for r in regions} == {"seg:0-1": 25001, "p1:s2": 56001}
+
+
+def test_padding_overlap_avoidance():
+    al = {"alignments": [{"sentenceIndex": i, "start": i, "end": i + 1} for i in range(3)]}
+    aux = export.normalize_aux({"level": "sentence", "boxPadding": 12})
+
+    def plan(boxes):
+        return export.plan_regions({"audioMode": "single"}, _boxed_book(boxes), al, None, None, None, aux)
+
+    # 水平相邻、原框间隙 10 < 2×12：相对两边各缩到间隙中点 x=105，其余三边仍外扩 12
+    a, b = plan([_bx(0, 0, 100, 20), _bx(110, 0, 100, 20)])
+    assert a["box"] == {"x": -12, "y": -12, "width": 117, "height": 44}
+    assert b["box"] == {"x": 105, "y": -12, "width": 117, "height": 44}
+    assert a["rawBox"] == _bx(0, 0, 100, 20) and export.find_overlaps([a, b]) == []
+    # 上下相邻同理：中点 y=25
+    a, b = plan([_bx(0, 0, 100, 20), _bx(0, 30, 100, 20)])
+    assert a["box"]["y"] + a["box"]["height"] == 25 and b["box"]["y"] == 25
+    # 对角相邻（横向间隙 10、纵向间隙 4）：只在间隙大的横向收缩，纵向外扩照旧
+    a, b = plan([_bx(0, 0, 100, 20), _bx(110, 24, 100, 20)])
+    assert a["box"]["x"] + a["box"]["width"] == 105 and b["box"]["x"] == 105
+    assert a["box"]["y"] == -12 and b["box"]["y"] == 12
+    # 间隙够大（30 > 24）不动
+    a, b = plan([_bx(0, 0, 100, 20), _bx(130, 0, 100, 20)])
+    assert a["box"]["width"] == 124 and b["box"]["x"] == 118
+    # 原框只压着 1 像素（不超过 MIN_OVERLAP_PX）仍视为挨着，缩到中点后互不相交
+    a, b = plan([_bx(0, 0, 100, 20), _bx(99, 0, 100, 20)])
+    assert a["box"]["x"] + a["box"]["width"] == 99.5 and b["box"]["x"] == 99.5
+    assert export.find_overlaps([a, b]) == []
+    # 自定义区域不外扩：自己的框不动，只有句框那一侧的外扩被收掉
+    custom = {"regions": [{"id": "c1", "pageIndex": 1, "x": 110, "y": 0, "width": 50, "height": 20, "shape": "rect"}]}
+    al_c = {**al, "manualRanges": {"custom:c1": {"start": 0, "end": 1}}}
+    s, c = export.plan_regions({"audioMode": "single"}, _boxed_book([_bx(0, 0, 100, 20)]), al_c, None, custom, None, aux)
+    assert c["box"] == {"x": 110.0, "y": 0.0, "width": 50.0, "height": 20.0}
+    assert s["box"]["x"] + s["box"]["width"] == 105
+
+
+def test_real_overlap_reported_and_blocks_export():
+    al = {"alignments": [{"sentenceIndex": i, "start": i, "end": i + 1} for i in range(3)]}
+    aux = export.normalize_aux({"level": "sentence", "boxPadding": 0})
+    book = _boxed_book([_bx(0, 0, 100, 40), _bx(60, 20, 100, 40), _bx(500, 500)])
+    regions = export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux)
+    regions = export.assign_codes(regions, aux, al)
+    # 原框本身相交：不避让，报重叠并给出交集
+    assert regions[0]["box"] == _bx(0, 0, 100, 40)
+    ov = export.find_overlaps(regions)
+    assert len(ov) == 1 and ov[0]["pageIndex"] == 1 and ov[0]["box"] == {"x": 60, "y": 20, "width": 40, "height": 20}
+    assert export.describe_overlaps(ov) == "铺码区域重叠：第 1 页 25001 与 25002，请调整或删掉其中一个框"
+    # 超过 5 处只列前 5 处并给总数；入口区域标「入口码」
+    many = [{"pageIndex": p, "a": {"code": 25001}, "b": {"code": 56001, "isEntry": True}, "box": {}} for p in range(1, 8)]
+    msg = export.describe_overlaps(many)
+    assert msg.startswith("铺码区域重叠：第 1 页 25001 与 入口码 56001、") and " 等 7 处，" in msg and "第 6 页" not in msg
+    # 只挨着不算：交集某边不超过 2 像素
+    touching = export.plan_regions({"audioMode": "single"}, _boxed_book([_bx(0, 0, 100, 40), _bx(98, 0, 100, 40)]), al,
+                                   None, None, None, aux)
+    assert export.find_overlaps(touching) == []
 
 
 def test_aux_defaults():

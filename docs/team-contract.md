@@ -12,7 +12,8 @@
 - 单音频产物格式与原版一致，写出一律用下面的结构。读取方（worker 重对齐、server `/reader` 和 `/analysis`）同时兼容旧 worker 写出的结构，旧结构见 `docs/picture-book-single-audio-plan.md` 4.2 节，旧项目不用重跑也能打开。
   - `subtitles.lrc`：文件名不变，内容是 SRT 文本（序号、`HH:MM:SS,mmm --> HH:MM:SS,mmm`、文本，字幕之间空一行）。读取按内容判断：有 SRT 时间行就按 SRT，否则按方括号 LRC，都不是视为没有字幕。worker 的 `worker/subtitles.py` 与 server 的 `SubtitleParser` 规则一致。
   - `word-timestamps.json`：顶层只有 `version` 和 `words`，`words` 的键是字幕行号字符串（0 起始）：`{"version":1,"words":{"0":[{"text":"Hello","start":0.94,"end":1.25}]}}`。
-  - `book-alignment.json`：`{version:1,sentenceCount,matchedCount,mode,alignments:[{sentenceIndex,start,end,confidence,words:[{start,end,confidence}]}]}`，未匹配的 start/end 为 -1。
+  - `book-alignment.json`：`{version:1,sentenceCount,matchedCount,mode,alignments:[{sentenceIndex,start,end,confidence,words:[{start,end,confidence}]}]}`，未匹配的 start/end 为 -1。编辑器另写 `manualRanges`、`excludedBoxKeys`、`repeatCounts`、`boxOverrides` 和 `codeOffsets`（出码区域键 → 内容码偏移，码值 = contentStartCode + 偏移；每个区域独占一码、不按音频去重，偏移一经分配不回收，删框不重排、新框续编，换辅码粒度或点「重新编码」时清空），worker 重对齐时这五项原样保留，导出按 `codeOffsets` 赋码、缺的区域从最大偏移之后续编，与前端 `planCodes` 一致。
+  - 出码区域重叠：同页两个区域的框相交（交集两边都超过 2 OCR 像素）即为重叠，worker 导出报错 `铺码区域重叠：第 N 页 A 与 B…`，编辑器用同一规则把交集标红并禁用导出，由用户挪框、缩框或不赋码解决。只因点读面积外扩才相碰的（原框不交）不算重叠：相对两边的外扩各缩到原框间隙中点（上下左右都分开时取间隙大的方向）。规则见 `editorModel.ts` 的 `avoidPaddingOverlap`/`findOverlaps` 与 `export.py` 的 `_avoid_padding_overlap`/`find_overlaps`，改一处须同步另一处。
   - `book-page-mapping.json`：`mappings` 是"行号字符串 → 0 起始页"的对象：`{"version":1,"lineCount":2,"pageCount":13,"mappings":{"0":0,"1":0},"tailRefinedCount":0}`。
   - `book-line-ocr-mapping.json`：`{version:1,lineCount,sentenceCount,matchedCount,entries:[{lineIndex,sentenceIndex,pageIndex,score}]}`，未命中时 sentenceIndex 和 pageIndex 为 -1，score 为 0。
 - 页码基准：

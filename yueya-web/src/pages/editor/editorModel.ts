@@ -218,8 +218,10 @@ export interface CodeRegion {
   /** 导出 codes.json 里的 boxKey：p<page>:s<i>、seg:<a>-<b>、p<page>:page、multi:<file>、custom:<id> */
   boxKey: string
   pageIndex: number
-  /** OCR 像素，已含点读面积外扩（整页与自定义区域不外扩） */
+  /** OCR 像素，已含点读面积外扩（整页与自定义区域不外扩）；与邻近区域相碰的一侧外扩已缩到间隙中点 */
   box: Box
+  /** 外扩前的框（句框并集、覆盖后的框或自定义区域本身） */
+  rawBox: Box
   audio: PlanAudio
   repeat: number
   priority: number
@@ -240,8 +242,124 @@ export interface CodePlan {
   pageRegions: Map<number, CodeRegion>
   /** 没有可播音频、导出时会跳过的框键（整页区域只记 p<page>:page），仅供预览提示「无音频」 */
   noAudioKeys: Set<string>
+  /** 本次新分配（或因重复而改分）的码值偏移，页面须合并进 alignment.codeOffsets 持久化，之后码值不再变 */
+  newOffsets: Record<string, number>
+  /** 同页区域两两相交的重叠，按页码、位置排序；非空时导出会被 worker 拒绝 */
+  conflicts: CodeConflict[]
   /** 与导出相同的超限错误文案；为 null 表示全部分配成功 */
   error: string | null
+}
+
+/** 两个出码区域重叠：外扩避让后的框仍相交，且交集两边都超过 MIN_OVERLAP_PX */
+export interface CodeConflict {
+  pageIndex: number
+  a: CodeRegion
+  b: CodeRegion
+  /** 交集（OCR 像素） */
+  box: Box
+}
+
+/** 交集任一边不超过该值（OCR 像素，约 0.35mm）视为只是挨着，不算重叠。与 worker 的 MIN_OVERLAP_PX 一致 */
+export const MIN_OVERLAP_PX = 2
+
+/** 交集两边都超过 MIN_OVERLAP_PX 时返回交集，否则 null。 */
+function intersectBox(a: Box, b: Box): Box | null {
+  const x0 = Math.max(a.x, b.x)
+  const y0 = Math.max(a.y, b.y)
+  const x1 = Math.min(a.x + a.width, b.x + b.width)
+  const y1 = Math.min(a.y + a.height, b.y + b.height)
+  return x1 - x0 > MIN_OVERLAP_PX && y1 - y0 > MIN_OVERLAP_PX ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null
+}
+
+const touches = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+/**
+ * 点读面积外扩避让：原框彼此不重叠、只因外扩才相碰的两个同页区域，把相对的两边各缩到原框间隙的中点
+ * （上下左右都分开时取间隙大的那个方向）。只做收缩且全部以原框为准，与遍历顺序无关。
+ * 原框本身就相交的留给 findOverlaps 报重叠。逐行对应 worker 的 _avoid_padding_overlap。
+ */
+function avoidPaddingOverlap(regions: CodeRegion[]) {
+  const padded = regions.map((r) => ({ ...r.box }))
+  for (let i = 0; i < regions.length; i++) {
+    for (let j = i + 1; j < regions.length; j++) {
+      const a = regions[i]
+      const b = regions[j]
+      if (a.pageIndex !== b.pageIndex || !touches(padded[i], padded[j]) || intersectBox(a.rawBox, b.rawBox)) continue
+      const ra = a.rawBox
+      const rb = b.rawBox
+      const gapX = Math.max(rb.x - (ra.x + ra.width), ra.x - (rb.x + rb.width))
+      const gapY = Math.max(rb.y - (ra.y + ra.height), ra.y - (rb.y + rb.height))
+      if (gapX >= gapY) {
+        // a 在左：a 的右边与 b 的左边相对；否则反之
+        const aLeft = rb.x - (ra.x + ra.width) >= ra.x - (rb.x + rb.width)
+        const [l, r] = aLeft ? [a, b] : [b, a]
+        const mid = (l.rawBox.x + l.rawBox.width + r.rawBox.x) / 2
+        const lRight = Math.min(l.box.x + l.box.width, mid)
+        l.box = { ...l.box, width: lRight - l.box.x }
+        const rLeft = Math.max(r.box.x, mid)
+        r.box = { ...r.box, x: rLeft, width: r.box.x + r.box.width - rLeft }
+      } else {
+        const aTop = rb.y - (ra.y + ra.height) >= ra.y - (rb.y + rb.height)
+        const [t, u] = aTop ? [a, b] : [b, a]
+        const mid = (t.rawBox.y + t.rawBox.height + u.rawBox.y) / 2
+        const tBottom = Math.min(t.box.y + t.box.height, mid)
+        t.box = { ...t.box, height: tBottom - t.box.y }
+        const uTop = Math.max(u.box.y, mid)
+        u.box = { ...u.box, y: uTop, height: u.box.y + u.box.height - uTop }
+      }
+    }
+  }
+}
+
+/** 同页区域两两求交，返回全部重叠，按页码、交集位置排序。 */
+export function findOverlaps(regions: CodeRegion[]): CodeConflict[] {
+  const out: CodeConflict[] = []
+  for (let i = 0; i < regions.length; i++) {
+    for (let j = i + 1; j < regions.length; j++) {
+      const a = regions[i]
+      const b = regions[j]
+      if (a.pageIndex !== b.pageIndex) continue
+      const box = intersectBox(a.box, b.box)
+      if (box) out.push({ pageIndex: a.pageIndex, a, b, box })
+    }
+  }
+  return out.sort((p, q) => p.pageIndex - q.pageIndex || p.box.y - q.box.y || p.box.x - q.box.x)
+}
+
+const codeLabel = (r: CodeRegion) => (r.isEntry ? `入口码 ${r.code}` : String(r.code))
+
+/** 重叠提示文案，与 worker 导出报错一致；最多列 max 处。 */
+export function describeOverlaps(conflicts: CodeConflict[], max = 5): string {
+  const items = conflicts.slice(0, max).map((c) => `第 ${c.pageIndex} 页 ${codeLabel(c.a)} 与 ${codeLabel(c.b)}`)
+  const more = conflicts.length > max ? ` 等 ${conflicts.length} 处` : ''
+  return `铺码区域重叠：${items.join('、')}${more}，请调整或删掉其中一个框`
+}
+
+/** 读取已持久化的码值偏移，只接受非负整数。 */
+export function readCodeOffsets(raw: unknown): Map<string, number> {
+  const m = new Map<string, number>()
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0) m.set(k, v)
+    }
+  }
+  return m
+}
+
+/** 清空已分配的码值偏移，下次规划时全部区域从内容起始码按顺序重新编码。 */
+export function clearCodeOffsets(al: BookAlignment): BookAlignment {
+  const next = { ...al }
+  delete next.codeOffsets
+  return next
+}
+
+/** 区域键覆盖的句子区间：seg:<a>-<b> → [a,b]，p<page>:s<i> → [i,i]；整页、多音频、自定义区域没有。 */
+function keySentenceRange(key: string): [number, number] | null {
+  let m = /^seg:(\d+)-(\d+)$/.exec(key)
+  if (m) return [Number(m[1]), Number(m[2])]
+  m = /^p\d+:s(\d+)$/.exec(key)
+  if (m) return [Number(m[1]), Number(m[1])]
+  return null
 }
 
 function cleanSegments(segs: { start?: unknown; end?: unknown }[]): Seg[] {
@@ -345,7 +463,7 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
       return false
     }
     const rep = Math.max(1, Math.min(9, Math.trunc(Number(repeats[key] ?? 1) || 1)))
-    regions.push({ boxKey: key, pageIndex: page, box: custom ? box : padBox(box, pad), audio, repeat: rep, priority, custom, memberKeys: members })
+    regions.push({ boxKey: key, pageIndex: page, box: custom ? box : padBox(box, pad), rawBox: box, audio, repeat: rep, priority, custom, memberKeys: members })
     return true
   }
 
@@ -410,13 +528,27 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
     const key = customKey(r.id)
     add(key, Math.trunc(page), box, null, [key], 1, true)
   }
+  avoidPaddingOverlap(regions)
 
-  // assign_codes：按音频去重键分配内容码；普通区域先、自定义区域后；entryBoxKey 区域用入口码。
-  const codeOf = new Map<string, number>()
-  let next = aux.contentStartCode
+  // assign_codes：每个区域独占一个内容码（不按音频去重），普通区域先、自定义区域后；entryBoxKey 区域用入口码。
+  // 已持久化的偏移（alignment.codeOffsets）原样沿用；没有偏移的区域先找覆盖过同一句的失效旧键继承其偏移
+  // （段落删掉一句、拆并后仍用原码），再不然从最大偏移之后续编。删框不回收码值、也不重排其他框。
+  const offsets = readCodeOffsets(al.codeOffsets)
+  let next = 0
+  for (const v of offsets.values()) next = Math.max(next, v + 1)
+  const ordered = [...regions.filter((r) => !r.custom), ...regions.filter((r) => r.custom)]
+  const current = new Set(ordered.map((r) => r.boxKey))
+  const stale = [...offsets].filter(([k]) => !current.has(k)).map(([k, v]) => ({ range: keySentenceRange(k), off: v }))
+  // 当前区域已持久化的偏移，继承旧键时须避开，免得新区域抢走别人的码
+  const reserved = new Set<number>()
+  for (const r of ordered) {
+    const o = offsets.get(r.boxKey)
+    if (o != null) reserved.add(o)
+  }
+  const taken = new Set<number>()
+  const newOffsets: Record<string, number> = {}
   const limit = aux.dpi === '600' ? 26000 : 25310
   let error: string | null = null
-  const ordered = [...regions.filter((r) => !r.custom), ...regions.filter((r) => r.custom)]
   for (const r of ordered) {
     if (aux.entryBoxKey && r.boxKey === aux.entryBoxKey) {
       r.code = aux.entryCode
@@ -426,14 +558,26 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
     const k = audioKey(r.audio, r.repeat)
     if (k == null) continue
     r.audioKey = k
-    if (!codeOf.has(k)) {
-      if (next > limit) {
-        error = `内容码超出上限 ${limit}（${aux.dpi} dpi），请减少区域或合并音频`
-        break
+    let off = offsets.get(r.boxKey)
+    if (off != null && taken.has(off)) off = undefined // 持久化数据里偏移重复，后者改分
+    if (off == null) {
+      const range = keySentenceRange(r.boxKey)
+      if (range) {
+        for (const s of stale) {
+          if (!s.range || s.range[0] > range[1] || range[0] > s.range[1] || reserved.has(s.off) || taken.has(s.off)) continue
+          if (off == null || s.off < off) off = s.off
+        }
       }
-      codeOf.set(k, next++)
     }
-    r.code = codeOf.get(k)
+    if (off == null) off = next++
+    taken.add(off)
+    if (offsets.get(r.boxKey) !== off) newOffsets[r.boxKey] = off
+    const code = aux.contentStartCode + off
+    if (code > limit) {
+      error = `内容码超出上限 ${limit}（${aux.dpi} dpi），请减少区域后点「重新编码」`
+      continue
+    }
+    r.code = code
   }
   const assigned = ordered.filter((r) => r.code != null)
   const byBoxKey = new Map<string, CodeRegion>()
@@ -442,7 +586,7 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
     for (const k of r.memberKeys) if (!byBoxKey.has(k)) byBoxKey.set(k, r)
     if (r.boxKey.endsWith(':page')) pageRegions.set(r.pageIndex, r)
   }
-  return { regions: assigned, byBoxKey, pageRegions, noAudioKeys: noAudio, error }
+  return { regions: assigned, byBoxKey, pageRegions, noAudioKeys: noAudio, newOffsets, conflicts: findOverlaps(assigned), error }
 }
 
 export async function saveAll(id: string, d: EditorData, audioMode: string) {

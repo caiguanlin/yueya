@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import math
+import re
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
@@ -216,7 +217,7 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
             return
         rep = max(1, min(9, int(repeats.get(key, 1) or 1)))
         regions.append({"boxKey": key, "pageIndex": int(page), "box": _pad(box, pad) if not custom else box,
-                        "audio": audio, "repeat": rep, "priority": priority, "custom": custom})
+                        "rawBox": dict(box), "audio": audio, "repeat": rep, "priority": priority, "custom": custom})
 
     sentences = (ocr or {}).get("sentences") or []
 
@@ -279,15 +280,127 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
             continue
         box = {k: float(r.get(k) or 0) for k in ("x", "y", "width", "height")}
         add(f"custom:{r['id']}", int(page), box, None, priority=1, custom=True)
+    _avoid_padding_overlap(regions)
     return regions
 
 
-def assign_codes(regions: list[dict[str, Any]], aux: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """按音频去重键分配内容码；普通区域先、自定义区域后。entryBoxKey 区域用入口码。"""
-    code_of: dict[str, int] = {}
-    nxt = aux["contentStartCode"]
+# 交集任一边不超过该值（OCR 像素，约 0.35mm）视为只是挨着，不算重叠。与前端 MIN_OVERLAP_PX 一致
+MIN_OVERLAP_PX = 2
+
+
+def _intersect(a: dict[str, float], b: dict[str, float]) -> dict[str, float] | None:
+    """交集两边都超过 MIN_OVERLAP_PX 时返回交集，否则 None。"""
+    x0, y0 = max(a["x"], b["x"]), max(a["y"], b["y"])
+    x1 = min(a["x"] + a["width"], b["x"] + b["width"])
+    y1 = min(a["y"] + a["height"], b["y"] + b["height"])
+    if x1 - x0 > MIN_OVERLAP_PX and y1 - y0 > MIN_OVERLAP_PX:
+        return {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}
+    return None
+
+
+def _touches(a: dict[str, float], b: dict[str, float]) -> bool:
+    return (a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
+            and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"])
+
+
+def _avoid_padding_overlap(regions: list[dict[str, Any]]) -> None:
+    """点读面积外扩避让：原框彼此不重叠、只因外扩才相碰的两个同页区域，把相对的两边各缩到原框间隙的中点
+    （上下左右都分开时取间隙大的那个方向）。只做收缩且全部以原框为准，与遍历顺序无关。
+    原框本身就相交的留给 find_overlaps 报重叠。逐行对应前端 editorModel.avoidPaddingOverlap。"""
+    padded = [dict(r["box"]) for r in regions]
+    for i in range(len(regions)):
+        for j in range(i + 1, len(regions)):
+            a, b = regions[i], regions[j]
+            if a["pageIndex"] != b["pageIndex"] or not _touches(padded[i], padded[j]) \
+                    or _intersect(a["rawBox"], b["rawBox"]):
+                continue
+            ra, rb = a["rawBox"], b["rawBox"]
+            gap_x = max(rb["x"] - (ra["x"] + ra["width"]), ra["x"] - (rb["x"] + rb["width"]))
+            gap_y = max(rb["y"] - (ra["y"] + ra["height"]), ra["y"] - (rb["y"] + rb["height"]))
+            if gap_x >= gap_y:
+                # a 在左：a 的右边与 b 的左边相对；否则反之
+                left, right = (a, b) if rb["x"] - (ra["x"] + ra["width"]) >= ra["x"] - (rb["x"] + rb["width"]) else (b, a)
+                mid = (left["rawBox"]["x"] + left["rawBox"]["width"] + right["rawBox"]["x"]) / 2
+                lbox, rbox = left["box"], right["box"]
+                lbox["width"] = min(lbox["x"] + lbox["width"], mid) - lbox["x"]
+                new_left = max(rbox["x"], mid)
+                rbox["width"] = rbox["x"] + rbox["width"] - new_left
+                rbox["x"] = new_left
+            else:
+                top, bottom = (a, b) if rb["y"] - (ra["y"] + ra["height"]) >= ra["y"] - (rb["y"] + rb["height"]) else (b, a)
+                mid = (top["rawBox"]["y"] + top["rawBox"]["height"] + bottom["rawBox"]["y"]) / 2
+                tb, bb = top["box"], bottom["box"]
+                tb["height"] = min(tb["y"] + tb["height"], mid) - tb["y"]
+                new_top = max(bb["y"], mid)
+                bb["height"] = bb["y"] + bb["height"] - new_top
+                bb["y"] = new_top
+
+
+def find_overlaps(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """同页区域两两求交，返回 [{pageIndex, a, b, box}]，按页码、交集位置排序。"""
+    out: list[dict[str, Any]] = []
+    for i in range(len(regions)):
+        for j in range(i + 1, len(regions)):
+            a, b = regions[i], regions[j]
+            if a["pageIndex"] != b["pageIndex"]:
+                continue
+            box = _intersect(a["box"], b["box"])
+            if box:
+                out.append({"pageIndex": a["pageIndex"], "a": a, "b": b, "box": box})
+    return sorted(out, key=lambda c: (c["pageIndex"], c["box"]["y"], c["box"]["x"]))
+
+
+def describe_overlaps(conflicts: list[dict[str, Any]], max_items: int = 5) -> str:
+    """重叠报错文案，与前端 describeOverlaps 一致。"""
+    def label(r: dict[str, Any]) -> str:
+        return f"入口码 {r['code']}" if r.get("isEntry") else str(r["code"])
+
+    items = [f"第 {c['pageIndex']} 页 {label(c['a'])} 与 {label(c['b'])}" for c in conflicts[:max_items]]
+    more = f" 等 {len(conflicts)} 处" if len(conflicts) > max_items else ""
+    return f"铺码区域重叠：{'、'.join(items)}{more}，请调整或删掉其中一个框"
+
+
+def read_code_offsets(raw: Any) -> dict[str, int]:
+    """alignment.codeOffsets：区域键 → 内容码偏移，只接受非负整数。"""
+    out: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or float(v) != int(v):
+                continue
+            out[str(k)] = int(v)
+    return out
+
+
+_SEG_KEY = re.compile(r"^seg:(\d+)-(\d+)$")
+_SENT_KEY = re.compile(r"^p\d+:s(\d+)$")
+
+
+def _key_sentence_range(key: str) -> tuple[int, int] | None:
+    """区域键覆盖的句子区间：seg:<a>-<b> → (a,b)，p<page>:s<i> → (i,i)；整页、多音频、自定义区域没有。"""
+    m = _SEG_KEY.match(key)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = _SENT_KEY.match(key)
+    if m:
+        return int(m.group(1)), int(m.group(1))
+    return None
+
+
+def assign_codes(regions: list[dict[str, Any]], aux: dict[str, Any],
+                 alignment: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """每个区域独占一个内容码（不按音频去重），码值 = contentStartCode + 偏移；普通区域先、自定义区域后，
+    entryBoxKey 区域用入口码。偏移优先沿用 alignment.codeOffsets 里已持久化的值；没有的区域先找覆盖过
+    同一句的失效旧键继承其偏移（段落删一句、拆并后仍用原码），再不然从最大偏移之后续编。删框不回收码值、
+    也不重排其他区域，与前端 editorModel.planCodes 完全一致。"""
+    offsets = read_code_offsets((alignment or {}).get("codeOffsets"))
+    nxt = max(offsets.values(), default=-1) + 1
     limit = content_code_limit(aux)
     ordered = [r for r in regions if not r["custom"]] + [r for r in regions if r["custom"]]
+    current = {r["boxKey"] for r in ordered}
+    stale = [(_key_sentence_range(k), v) for k, v in offsets.items() if k not in current]
+    # 当前区域已持久化的偏移，继承旧键时须避开，免得新区域抢走别人的码
+    reserved = {offsets[r["boxKey"]] for r in ordered if r["boxKey"] in offsets}
+    taken: set[int] = set()
     for r in ordered:
         if aux.get("entryBoxKey") and r["boxKey"] == aux["entryBoxKey"]:
             r["code"] = aux["entryCode"]
@@ -297,13 +410,26 @@ def assign_codes(regions: list[dict[str, Any]], aux: dict[str, Any]) -> tuple[li
         if key is None:
             continue
         r["audioKey"] = key
-        if key not in code_of:
-            if nxt > limit:
-                raise ExportError(f"内容码超出上限 {limit}（{aux['dpi']} dpi），请减少区域或合并音频")
-            code_of[key] = nxt
+        off = offsets.get(r["boxKey"])
+        if off is not None and off in taken:
+            off = None  # 持久化数据里偏移重复，后者改分
+        if off is None:
+            rng = _key_sentence_range(r["boxKey"])
+            if rng:
+                for s_rng, s_off in stale:
+                    if not s_rng or s_rng[0] > rng[1] or rng[0] > s_rng[1] or s_off in reserved or s_off in taken:
+                        continue
+                    if off is None or s_off < off:
+                        off = s_off
+        if off is None:
+            off = nxt
             nxt += 1
-        r["code"] = code_of[key]
-    return [r for r in ordered if "code" in r], code_of
+        taken.add(off)
+        code = aux["contentStartCode"] + off
+        if code > limit:
+            raise ExportError(f"内容码超出上限 {limit}（{aux['dpi']} dpi），请减少区域后在编辑器点「重新编码」")
+        r["code"] = code
+    return [r for r in ordered if "code" in r]
 
 
 # ---------------------------------------------------------------- 音频
@@ -560,9 +686,14 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
     if mode == "single" and not alignment:
         raise ExportError("缺少 book-alignment.json，请先完成对齐")
     regions = plan_regions(project, ocr, alignment, mapping, custom_codes, custom_audio, aux)
-    regions, code_of = assign_codes(regions, aux)
+    regions = assign_codes(regions, aux, alignment)
     if not regions:
         raise ExportError("没有可导出的点读区域（无已对齐句子、音频映射或自定义音频）")
+    # 重叠处会印上两套码点、点读笔读不出，不产出这种包；编辑器用同一规则预先标红并禁用导出
+    overlaps = find_overlaps(regions)
+    if overlaps:
+        raise ExportError(describe_overlaps(overlaps))
+    code_count = len({r["code"] for r in regions if not r.get("isEntry")})
     prog(10)
     entry_region = next((r for r in regions if r.get("isEntry")), None)
     pdf_bytes = storage.read_bytes(project.get("sourceFileKey") or "book.pdf")
@@ -580,7 +711,7 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
         else:
             key = storage.write_bytes(f"exports/{export_id}.pdf", pdfs["content"], "application/pdf")
         prog(100)
-        return {"fileKey": key, "codeCount": len(code_of), "regionCount": len(regions)}
+        return {"fileKey": key, "codeCount": code_count, "regionCount": len(regions)}
 
     src = AudioSource(storage, tmp)
     zip_path = tmp / f"{export_id}.zip"
@@ -593,17 +724,25 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
                       "audioKey": r.get("audioKey"), "entry": bool(r.get("isEntry"))})
     rate = audio_mod.TARGET_RATE
     written = 0
+    # 码值不再按音频去重，几个区域可能放同一段音频：按音频键缓存已编码的 mp3，直接复制一份不重复剪辑编码
+    encoded: dict[str, Path | None] = {}
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for k, data in pdfs.items():
             z.writestr(pdf_names[k], data)
         for n, (code, r) in enumerate(sorted(by_code.items())):
-            clip = render_clip(src, r["audio"], r["repeat"])
-            if len(clip) < rate * MIN_SEGMENT:
+            akey = r.get("audioKey") or f"code:{code}"
+            if akey not in encoded:
+                clip = render_clip(src, r["audio"], r["repeat"])
+                if len(clip) < rate * MIN_SEGMENT:
+                    encoded[akey] = None
+                else:
+                    mp3 = tmp / f"{code}.mp3"
+                    audio_mod.encode_mp3(clip, rate, mp3)
+                    encoded[akey] = mp3
+            if encoded[akey] is None:
                 log.warning("码 %s 音频为空，跳过", code)
                 continue
-            mp3 = tmp / f"{code}.mp3"
-            audio_mod.encode_mp3(clip, rate, mp3)
-            z.write(mp3, f"1/{code}.mp3")
+            z.write(encoded[akey], f"1/{code}.mp3")
             written += 1
             prog(40 + int(50 * (n + 1) / max(1, len(by_code))))
         cover = False
@@ -630,4 +769,4 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
                   + "\n"))
     key = storage.upload_from(f"exports/{export_id}.zip", zip_path, "application/zip")
     prog(100)
-    return {"fileKey": key, "codeCount": len(code_of), "regionCount": len(regions), "audioCount": written}
+    return {"fileKey": key, "codeCount": code_count, "regionCount": len(regions), "audioCount": written}
