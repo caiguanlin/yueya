@@ -27,12 +27,17 @@ AUX_DEFAULTS: dict[str, Any] = {
     "removeBlack": "keep", "paper": "A4", "customPaperMm": {"w": 210, "h": 297},
     "orientation": "portrait", "lineMerge": "normal", "boxPadding": "12",
     "imageCode": "off", "entryRect": None, "entryPos": None,
-    "entryPlacement": "first", "entryCorner": "tr", "entrySizeMm": 25,
+    # entryPageSizeMm 写上限值，normalize_aux 按纸张夹到 entry_page_max_mm，即入口页默认铺满
+    "entryPlacement": "first", "entryCorner": "tr", "entrySizeMm": 25, "entryPageSizeMm": 400,
     "entryStyle": "focus", "entryBoxKey": None, "bindingPageNumbers": True,
 }
 PAPERS_MM = {"A4": (210, 297), "A5": (148, 210), "B5": (176, 250)}
 MIN_SEGMENT = 0.005
 MM = 72 / 25.4  # pt per mm
+# 入口贴纸离纸边留白、入口页点码边长上限（mm）、贴纸外框/点码比，与前端 editorTypes.ts 一致
+ENTRY_MARGIN_MM = 8.0
+ENTRY_PAGE_SIZE_CAP_MM = 400.0
+ENTRY_FRAME_RATIO = 1.18
 
 
 class ExportError(RuntimeError):
@@ -65,11 +70,16 @@ def normalize_aux(raw: dict[str, Any] | None) -> dict[str, Any]:
         aux["level"] = "paragraph"
     if aux["printMode"] not in ("integrated", "separate"):
         aux["printMode"] = "integrated"
+    # 「每页都铺」(all) 已取消，旧数据连同其他非法值一起回退 first
+    if aux["entryPlacement"] not in ("first", "cover"):
+        aux["entryPlacement"] = "first"
     try:
         aux["contentStartCode"] = int(aux["contentStartCode"])
         aux["entryCode"] = int(aux["entryCode"])
         aux["boxPadding"] = float(aux["boxPadding"])
         aux["entrySizeMm"] = max(12.0, min(40.0, float(aux["entrySizeMm"])))
+        # 入口页点码按纸张夹取（与前端 normalizeAuxCode 一致），纸张在 paper_size_mm 里已自行兜底
+        aux["entryPageSizeMm"] = max(12.0, min(entry_page_max_mm(aux), float(aux["entryPageSizeMm"])))
     except (TypeError, ValueError) as e:
         raise ExportError(f"辅码设置无效：{e}") from e
     # 入口码贴纸自定义位置：前端存贴纸外框 {x,y,w,h}（相对源页宽高的比例 0–1）。
@@ -98,6 +108,14 @@ def paper_size_mm(aux: dict[str, Any]) -> tuple[float, float]:
     else:
         w, h = min(w, h), max(w, h)
     return float(w), float(h)
+
+
+def entry_page_max_mm(aux: dict[str, Any]) -> float:
+    """入口页点码边长上限（mm）：让贴纸外框（点码 × 1.18）落在纸张短边减两侧留白之内，再不超过 400；
+    最小 12 保证范围有效。A4 竖版为 164。与前端 entryPageMaxMm 一致。"""
+    w, h = paper_size_mm(aux)
+    frame_max = math.floor(min(w, h)) - 2 * ENTRY_MARGIN_MM
+    return max(12.0, min(ENTRY_PAGE_SIZE_CAP_MM, float(math.floor(frame_max / ENTRY_FRAME_RATIO))))
 
 
 # ---------------------------------------------------------------- 区域规划
@@ -415,26 +433,56 @@ def _entry_rect(aux: dict[str, Any], paper_pt: tuple[float, float], src_pt: tupl
         dx = -rect.x0 if rect.x0 < 0 else (pw - rect.x1 if rect.x1 > pw else 0.0)
         dy = -rect.y0 if rect.y0 < 0 else (ph - rect.y1 if rect.y1 > ph else 0.0)
         return pymupdf.Rect(rect.x0 + dx, rect.y0 + dy, rect.x1 + dx, rect.y1 + dy)
-    margin = 8 * MM
+    margin = ENTRY_MARGIN_MM * MM
     corner = aux.get("entryCorner") or "tr"
     x0 = margin if corner in ("tl", "bl") else pw - margin - size
     y0 = margin if corner in ("tl", "tr") else ph - margin - size
     return pymupdf.Rect(x0, y0, x0 + size, y0 + size)
 
 
+def _cover_entry_rect(aux: dict[str, Any], paper_pt: tuple[float, float]) -> Any:
+    """入口页（entryPlacement=cover）上的点码矩形：边长 entryPageSizeMm（normalize_aux 已按纸张夹取），纸张居中。"""
+    import pymupdf
+
+    size = aux["entryPageSizeMm"] * MM
+    pw, ph = paper_pt
+    x0, y0 = (pw - size) / 2, (ph - size) / 2
+    return pymupdf.Rect(x0, y0, x0 + size, y0 + size)
+
+
+def _draw_entry_sticker(cp: Any, dp: Any, er: Any, aux: dict[str, Any]) -> None:
+    """内容页画贴纸边框与 ENTRY 标注，码点层铺入口码点阵（integrated 时 cp 与 dp 是同一页）。"""
+    import pymupdf
+
+    cp.draw_rect(er, color=(0.9, 0.3, 0.2), width=1.2)
+    cp.insert_textbox(pymupdf.Rect(er.x0, er.y1 + 1, er.x1 + 30, er.y1 + 14),
+                      f"ENTRY {aux['entryCode']}", fontsize=7, color=(0.9, 0.3, 0.2))
+    draw_placeholder_dots(dp, er, aux["entryCode"], aux)
+
+
+PLACEHOLDER_NOTE = "PLACEHOLDER DOT CODE - NOT OID COMPATIBLE"
+
+
 def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[str, Any]],
                aux: dict[str, Any], with_entry_sticker: bool) -> dict[str, bytes]:
-    """返回 {"content": bytes, "codes": bytes?}。integrated 只返回 content（含码点）。"""
+    """返回 {"content": bytes, "codes": bytes?}。integrated 只返回 content（含码点）。
+    with_entry_sticker 且 entryPlacement=cover 时，在全部内容页之前插入一张只有入口码的入口页（不编页码）。"""
     import pymupdf
 
     paper_mm = paper_size_mm(aux)
     paper_pt = (paper_mm[0] * MM, paper_mm[1] * MM)
     separate = aux["printMode"] == "separate"
+    cover = with_entry_sticker and aux["entryPlacement"] == "cover"
     src = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     content = pymupdf.open()
     codes = pymupdf.open() if separate else None
     ocr_pages = {p["index"]: p for p in (ocr or {}).get("pages") or []}
     try:
+        if cover:
+            cp = content.new_page(width=paper_pt[0], height=paper_pt[1])
+            dp = codes.new_page(width=paper_pt[0], height=paper_pt[1]) if separate else cp
+            _draw_entry_sticker(cp, dp, _cover_entry_rect(aux, paper_pt), aux)
+            dp.insert_text((6, 10), PLACEHOLDER_NOTE, fontsize=5, color=(0.6, 0.6, 0.6))
         for i, sp in enumerate(src):
             page_no = i + 1
             scale, ox, oy = _layout(sp, paper_pt)
@@ -458,18 +506,15 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
                     continue
                 value = r["code"] if r.get("isEntry") else r["code"] - 25000
                 draw_placeholder_dots(dp, rect, value, aux)
-            if with_entry_sticker and (aux["entryPlacement"] == "all" or page_no == 1):
+            if with_entry_sticker and not cover and page_no == 1:
                 er = _entry_rect(aux, paper_pt, (sp.rect.width, sp.rect.height), (scale, ox, oy))
                 if not er.is_empty:
-                    cp.draw_rect(er, color=(0.9, 0.3, 0.2), width=1.2)
-                    cp.insert_textbox(pymupdf.Rect(er.x0, er.y1 + 1, er.x1 + 30, er.y1 + 14),
-                                      f"ENTRY {aux['entryCode']}", fontsize=7, color=(0.9, 0.3, 0.2))
-                    draw_placeholder_dots(dp, er, aux["entryCode"], aux)
+                    _draw_entry_sticker(cp, dp, er, aux)
             if aux.get("bindingPageNumbers"):
                 cp.insert_textbox(pymupdf.Rect(0, paper_pt[1] - 22, paper_pt[0], paper_pt[1] - 8),
                                   str(page_no), fontsize=9, align=1, color=(0.3, 0.3, 0.3))
             # 占位标注（不可当作官方码）
-            dp.insert_text((6, 10), "PLACEHOLDER DOT CODE - NOT OID COMPATIBLE", fontsize=5, color=(0.6, 0.6, 0.6))
+            dp.insert_text((6, 10), PLACEHOLDER_NOTE, fontsize=5, color=(0.6, 0.6, 0.6))
         out = {"content": content.tobytes(garbage=3, deflate=True)}
         if codes is not None:
             out["codes"] = codes.tobytes(garbage=3, deflate=True)
@@ -580,7 +625,9 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
             cover_line="cover.mp3      入口音频" if cover else "(无入口音频：未设置 entryBoxKey)",
             dpi=aux["dpi"], dot=aux["dotSize"], paper=aux["paper"], orient=aux["orientation"],
             mode=aux["printMode"], level=aux["level"],
-            extra=f"  * 入口码 {aux['entryCode']}\n"))
+            extra=f"  * 入口码 {aux['entryCode']}"
+                  + ("（单独一页，位于内容页之前，不计入页码）" if entry_region is None and aux["entryPlacement"] == "cover" else "")
+                  + "\n"))
     key = storage.upload_from(f"exports/{export_id}.zip", zip_path, "application/zip")
     prog(100)
     return {"fileKey": key, "codeCount": len(code_of), "regionCount": len(regions), "audioCount": written}

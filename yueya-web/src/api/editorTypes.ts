@@ -151,9 +151,12 @@ export interface AuxCodeSettings {
   imageCode: 'off' | 'page' | 'caption'
   entryRect: { x: number; y: number; w: number; h: number } | null
   entryPos: { x: number; y: number } | null
-  entryPlacement: 'first' | 'all'
+  /** first：嵌在第 1 页；cover：入口码单独成一页，插在内容页之前。旧数据里的 all（每页都铺）已取消，归一化时回退 first */
+  entryPlacement: 'first' | 'cover'
   entryCorner: 'tl' | 'tr' | 'bl' | 'br'
   entrySizeMm: number
+  /** entryPlacement=cover 时入口页上点码边长（mm），居中放置；默认铺满（取纸张允许的上限），上限见 entryPageMaxMm */
+  entryPageSizeMm: number
   entryStyle: 'flag' | 'ticket' | 'focus' | 'dotted' | 'plain'
   entryBoxKey: string | null
   bindingPageNumbers: boolean
@@ -179,6 +182,8 @@ export const AUX_CODE_DEFAULTS: AuxCodeSettings = {
   entryPlacement: 'first',
   entryCorner: 'tr',
   entrySizeMm: 25,
+  // 写成上限值，normalizeAuxCode 会按当前纸张夹到 entryPageMaxMm，即默认铺满入口页
+  entryPageSizeMm: 400,
   entryStyle: 'focus',
   entryBoxKey: null,
   bindingPageNumbers: true,
@@ -187,9 +192,31 @@ export const AUX_CODE_DEFAULTS: AuxCodeSettings = {
 export const BOX_PADDING_OPTIONS = ['0', '6', '12', '24', '36', '48', '60', '72', '96', '120'] as const
 export const MAX_REPEAT = 9
 
+const PAPER_MM: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210], B5: [176, 250] }
+/** 入口页点码离纸边的最小留白（mm），与贴纸离纸边 8mm 一致 */
+const ENTRY_PAGE_MARGIN_MM = 8
+/** 入口页点码边长上限（mm），对应 UI 规格的外框上限 400mm */
+const ENTRY_PAGE_SIZE_CAP_MM = 400
+/** 入口贴纸外框 = 点码边长 × 1.18（25mm 对应约 29.5mm），与 worker 的 _entry_rect 一致 */
+export const ENTRY_FRAME_RATIO = 1.18
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 const pick = <T extends string>(v: unknown, opts: readonly T[], d: T): T =>
   opts.includes(v as T) ? (v as T) : d
+
+/** 按纸张与方向得到导出纸张尺寸 [宽, 高]（mm）。与 worker 的 paper_size_mm 一致。 */
+export function paperSizeMm(a: Pick<AuxCodeSettings, 'paper' | 'orientation' | 'customPaperMm'>): [number, number] {
+  const [w, h] = a.paper === 'custom' ? [a.customPaperMm.w, a.customPaperMm.h] : PAPER_MM[a.paper]
+  return a.orientation === 'landscape' ? [Math.max(w, h), Math.min(w, h)] : [Math.min(w, h), Math.max(w, h)]
+}
+
+/** 入口页点码边长上限（mm）：让贴纸外框（点码 × 1.18）落在纸张短边减两侧留白之内，再不超过 400；
+ *  最小不低于 12 以保证范围有效。A4 竖版为 164（外框约 194mm，两侧各留 8mm）。 */
+export function entryPageMaxMm(a: Pick<AuxCodeSettings, 'paper' | 'orientation' | 'customPaperMm'>): number {
+  const [w, h] = paperSizeMm(a)
+  const frameMax = Math.floor(Math.min(w, h)) - 2 * ENTRY_PAGE_MARGIN_MM
+  return Math.max(12, Math.min(ENTRY_PAGE_SIZE_CAP_MM, Math.floor(frameMax / ENTRY_FRAME_RATIO)))
+}
 
 /** 按规格第 10 节归一化辅码设置（对应原版 xN）。 */
 export function normalizeAuxCode(raw: unknown): AuxCodeSettings {
@@ -215,6 +242,9 @@ export function normalizeAuxCode(raw: unknown): AuxCodeSettings {
     entryRect = { x: num01(p.x), y: num01(p.y), w: 0, h: 0 }
   }
   const paperMm = (r.customPaperMm ?? d.customPaperMm) as { w: number; h: number }
+  const paper = pick(r.paper, ['A4', 'A5', 'B5', 'custom'] as const, d.paper)
+  const customPaperMm = { w: clamp(num(paperMm.w, 210), 30, 600), h: clamp(num(paperMm.h, 297), 30, 600) }
+  const orientation = pick(r.orientation, ['portrait', 'landscape'] as const, d.orientation)
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : d.enabled,
     entryCode: clamp(num(r.entryCode, d.entryCode), 56001, entryMax),
@@ -224,17 +254,19 @@ export function normalizeAuxCode(raw: unknown): AuxCodeSettings {
     dpi,
     dotSize,
     removeBlack: pick(r.removeBlack, ['keep', 'remove'] as const, d.removeBlack),
-    paper: pick(r.paper, ['A4', 'A5', 'B5', 'custom'] as const, d.paper),
-    customPaperMm: { w: clamp(num(paperMm.w, 210), 30, 600), h: clamp(num(paperMm.h, 297), 30, 600) },
-    orientation: pick(r.orientation, ['portrait', 'landscape'] as const, d.orientation),
+    paper,
+    customPaperMm,
+    orientation,
     lineMerge: pick(r.lineMerge, ['off', 'normal', 'loose'] as const, d.lineMerge),
     boxPadding: pick(String(r.boxPadding ?? ''), BOX_PADDING_OPTIONS, '12'),
     imageCode: pick(r.imageCode, ['off', 'page', 'caption'] as const, d.imageCode),
     entryRect,
     entryPos: null,
-    entryPlacement: pick(r.entryPlacement, ['first', 'all'] as const, d.entryPlacement),
+    entryPlacement: pick(r.entryPlacement, ['first', 'cover'] as const, d.entryPlacement),
     entryCorner: pick(r.entryCorner, ['tl', 'tr', 'bl', 'br'] as const, d.entryCorner),
     entrySizeMm: clamp(num(r.entrySizeMm, d.entrySizeMm), 12, 40),
+    // 入口页点码随纸张夹取：换小纸张后自动缩到能放下
+    entryPageSizeMm: clamp(num(r.entryPageSizeMm, d.entryPageSizeMm), 12, entryPageMaxMm({ paper, orientation, customPaperMm })),
     entryStyle: pick(rawStyle, ['flag', 'ticket', 'focus', 'dotted', 'plain'] as const, d.entryStyle),
     entryBoxKey: typeof r.entryBoxKey === 'string' ? r.entryBoxKey : null,
     bindingPageNumbers: typeof r.bindingPageNumbers === 'boolean' ? r.bindingPageNumbers : d.bindingPageNumbers,

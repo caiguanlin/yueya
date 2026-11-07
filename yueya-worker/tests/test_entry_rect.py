@@ -91,6 +91,104 @@ def test_entry_rect_corner_fallback():
         assert abs(r.x0 - x0) < 1e-6 and abs(r.y0 - y0) < 1e-6
 
 
+def test_normalize_entry_placement_and_page_size():
+    # entryPlacement 只接受 first/cover；已取消的 all 和其他非法值都回退 first
+    assert export.normalize_aux({"entryPlacement": "cover"})["entryPlacement"] == "cover"
+    assert export.normalize_aux({"entryPlacement": "all"})["entryPlacement"] == "first"
+    assert export.normalize_aux({"entryPlacement": "bogus"})["entryPlacement"] == "first"
+    # 入口页点码边长：默认铺满，上限 = floor((纸张短边-16)/1.18)，保证贴纸外框不出纸；A4 为 164
+    assert export.normalize_aux({})["entryPageSizeMm"] == 164.0
+    assert export.normalize_aux({"paper": "A5"})["entryPageSizeMm"] == 111.0
+    assert export.normalize_aux({"entryPageSizeMm": 5})["entryPageSizeMm"] == 12.0
+    assert export.normalize_aux({"entryPageSizeMm": 999})["entryPageSizeMm"] == 164.0
+    # A5 竖版短边 148 → (148-16)/1.18 → 111；自定义纸张最窄 30mm → (30-16)/1.18=11，托底 12（paper_size_mm 已把更窄的值夹到 30）
+    assert export.normalize_aux({"entryPageSizeMm": 999, "paper": "A5"})["entryPageSizeMm"] == 111.0
+    assert export.normalize_aux({"entryPageSizeMm": 50, "paper": "custom", "customPaperMm": {"w": 30, "h": 300}})["entryPageSizeMm"] == 12.0
+    assert export.normalize_aux({"entryPageSizeMm": 50, "paper": "custom", "customPaperMm": {"w": 20, "h": 300}})["entryPageSizeMm"] == 12.0
+    # 外框 = 点码 × 1.18，A4 竖版上限 164 的外框约 193.5mm，落在 210-16 之内
+    assert 164.0 * export.ENTRY_FRAME_RATIO <= 210 - 2 * export.ENTRY_MARGIN_MM
+
+
+def test_cover_entry_rect_centered():
+    aux = export.normalize_aux({"entryPlacement": "cover", "entryPageSizeMm": 80})
+    r = export._cover_entry_rect(aux, PAPER)
+    side = 80 * export.MM
+    assert abs(r.width - side) < 1e-6 and abs(r.height - side) < 1e-6
+    assert abs((r.x0 + r.x1) / 2 - PAPER[0] / 2) < 1e-6
+    assert abs((r.y0 + r.y1) / 2 - PAPER[1] / 2) < 1e-6
+
+
+def _two_page_pdf() -> bytes:
+    src = pymupdf.open()
+    src.new_page(width=595, height=842).insert_text((72, 100), "page one")
+    src.new_page(width=595, height=842).insert_text((72, 100), "page two")
+    data = src.tobytes()
+    src.close()
+    return data
+
+
+def test_build_pdfs_cover_adds_entry_page():
+    # cover：内容 PDF 多出一页入口页在最前，贴纸只画在入口页，原第 1 页不再有贴纸
+    aux = export.normalize_aux({"entryPlacement": "cover", "entryPageSizeMm": 80})
+    out = export.build_pdfs(_two_page_pdf(), None, [], aux, with_entry_sticker=True)
+    doc = pymupdf.open(stream=out["content"], filetype="pdf")
+    assert doc.page_count == 3
+    cover, first = doc[0], doc[1]
+    # 入口页：有边框、ENTRY 文本、点码图片，无页码；内容页：无贴纸边框、页码仍从 1 起
+    cover_lines = [ln for ln in cover.get_text().splitlines() if ln.strip()]
+    first_lines = [ln for ln in first.get_text().splitlines() if ln.strip()]
+    assert cover.get_drawings() and cover.get_images()
+    assert "ENTRY 56001" in cover_lines and "1" not in cover_lines
+    assert not first.get_drawings() and not any(ln.startswith("ENTRY") for ln in first_lines)
+    assert "page one" in first_lines and "1" in first_lines
+    # 入口页点码居中、边长 80mm
+    img_rect = cover.get_image_rects(cover.get_images()[0][0])[0]
+    assert abs(img_rect.width - 80 * export.MM) < 1 and abs((img_rect.x0 + img_rect.x1) / 2 - PAPER[0] / 2) < 1
+    doc.close()
+
+
+def test_build_pdfs_cover_separate_mode_adds_codes_page():
+    # 图码分离：码点层也多出一页，与内容层页数一致
+    aux = export.normalize_aux({"entryPlacement": "cover", "printMode": "separate"})
+    out = export.build_pdfs(_two_page_pdf(), None, [], aux, with_entry_sticker=True)
+    content = pymupdf.open(stream=out["content"], filetype="pdf")
+    codes = pymupdf.open(stream=out["codes"], filetype="pdf")
+    assert content.page_count == codes.page_count == 3
+    assert codes[0].get_images()  # 入口页码点在码点层
+    assert not content[0].get_images()  # 内容层入口页只有边框与文字
+    content.close()
+    codes.close()
+
+
+def test_build_pdfs_cover_ignored_when_entry_box_set():
+    # 指定了入口区域（with_entry_sticker=False）时不加入口页，页数不变
+    aux = export.normalize_aux({"entryPlacement": "cover"})
+    out = export.build_pdfs(_two_page_pdf(), None, [], aux, with_entry_sticker=False)
+    doc = pymupdf.open(stream=out["content"], filetype="pdf")
+    assert doc.page_count == 2
+    doc.close()
+
+
+def test_build_pdfs_first_placement_unchanged():
+    # 回归：首页仍只在第 1 页贴贴纸、页数不变
+    aux = export.normalize_aux({"entryPlacement": "first"})
+    out = export.build_pdfs(_two_page_pdf(), None, [], aux, with_entry_sticker=True)
+    doc = pymupdf.open(stream=out["content"], filetype="pdf")
+    assert doc.page_count == 2
+    assert doc[0].get_drawings() and not doc[1].get_drawings()
+    doc.close()
+
+
+def test_build_pdfs_legacy_all_behaves_as_first():
+    # 旧数据里的 all（每页都铺）已取消：只有第 1 页贴贴纸
+    aux = export.normalize_aux({"entryPlacement": "all"})
+    out = export.build_pdfs(_two_page_pdf(), None, [], aux, with_entry_sticker=True)
+    doc = pymupdf.open(stream=out["content"], filetype="pdf")
+    assert doc.page_count == 2
+    assert doc[0].get_drawings() and not doc[1].get_drawings()
+    doc.close()
+
+
 def test_build_pdfs_with_entry_rect():
     # 端到端冒烟：build_pdfs 用 entryRect 正常出 PDF，点码矩形落在页面内
     src = pymupdf.open()

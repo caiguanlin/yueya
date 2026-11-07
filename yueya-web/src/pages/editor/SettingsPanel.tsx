@@ -19,6 +19,7 @@ import {
 import {
   AUX_CODE_DEFAULTS,
   BOX_PADDING_OPTIONS,
+  entryPageMaxMm,
   normalizeAuxCode,
   type AuxCodeSettings,
 } from '../../api/editorTypes'
@@ -143,6 +144,8 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
 
   const entryMax = aux.dotSize === '3' ? 56310 : 56494
   const contentMax = aux.dpi === '600' ? 26000 : 25310
+  const coverPage = aux.entryPlacement === 'cover'
+  const entryPageMax = entryPageMaxMm(aux)
   const standardPaper =
     bookPageMm &&
     STANDARD_PAPER_MM.find(
@@ -210,12 +213,21 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
         </Section>
 
         <Section id="entry" title="入口码设置" icon={<MapPin size={14} className="text-rose-500" />} open={open} onOpen={setOpen}>
-          <Row label="放置页">
-            <Seg value={aux.entryPlacement} onChange={(entryPlacement) => set({ entryPlacement })} options={[['first', '仅首页'], ['all', '每页都铺']]} />
+          <Row label="放置页" help={coverPage ? '在内容页之前单独加一页入口页，默认铺满整页，可再缩小' : undefined}>
+            {/* 切到「单独一页」时先铺满（取纸张上限），用户再自行调整 */}
+            <Seg
+              value={aux.entryPlacement}
+              onChange={(entryPlacement) =>
+                set(entryPlacement === 'cover' ? { entryPlacement, entryPageSizeMm: entryPageMax } : { entryPlacement })
+              }
+              options={[['first', '首页'], ['cover', '单独一页']]}
+            />
           </Row>
-          <Row label="位置" help={aux.entryRect ? '已拖动到自定义位置，点选任一角可复位' : undefined}>
-            <Seg value={aux.entryRect ? null : aux.entryCorner} onChange={(entryCorner) => set({ entryCorner, entryRect: null })} options={[['tl', '左上'], ['tr', '右上'], ['bl', '左下'], ['br', '右下']]} />
-          </Row>
+          {!coverPage && (
+            <Row label="位置" help={aux.entryRect ? '已拖动到自定义位置，点选任一角可复位' : undefined}>
+              <Seg value={aux.entryRect ? null : aux.entryCorner} onChange={(entryCorner) => set({ entryCorner, entryRect: null })} options={[['tl', '左上'], ['tr', '右上'], ['bl', '左下'], ['br', '右下']]} />
+            </Row>
+          )}
           <Row label="样式">
             <Seg
               cols={2}
@@ -224,9 +236,15 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
               options={[['flag', '旗帜标贴式'], ['ticket', '票券撕剪式'], ['focus', '角标聚焦式'], ['dotted', '点阵底纹式'], ['plain', '简洁']]}
             />
           </Row>
-          <Row label="尺寸（12–40mm）">
-            <NumField value={aux.entrySizeMm} min={12} max={40} onCommit={(entrySizeMm) => set({ entrySizeMm })} />
-          </Row>
+          {coverPage ? (
+            <Row label={`尺寸（12–${entryPageMax}mm）`} help="也可在画布的入口页上拖四角调整">
+              <NumField value={aux.entryPageSizeMm} min={12} max={entryPageMax} onCommit={(entryPageSizeMm) => set({ entryPageSizeMm })} />
+            </Row>
+          ) : (
+            <Row label="尺寸（12–40mm）">
+              <NumField value={aux.entrySizeMm} min={12} max={40} onCommit={(entrySizeMm) => set({ entrySizeMm })} />
+            </Row>
+          )}
           {aux.entryBoxKey && <div className="text-xs text-amber-700">已指定入口区域：{aux.entryBoxKey}</div>}
         </Section>
 

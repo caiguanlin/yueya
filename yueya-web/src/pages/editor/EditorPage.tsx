@@ -8,7 +8,7 @@ import { ArrowLeft, FileText, Loader2, Music, Save, Share2, X, ZoomIn, ZoomOut }
 import { projectApi, storageApi, uploadToOss } from '../../api/books'
 import { audioLibraryApi, bookActionApi, projectFilesApi } from '../../api/projectFiles'
 import type { BookProject } from '../../api/types'
-import type { AnalysisLine, AsrResult, AudioLibraryItem, AuxCodeSettings, Box, RecognizedLine } from '../../api/editorTypes'
+import { ENTRY_FRAME_RATIO, entryPageMaxMm, paperSizeMm, type AnalysisLine, type AsrResult, type AudioLibraryItem, type AuxCodeSettings, type Box, type RecognizedLine } from '../../api/editorTypes'
 import { PdfPage, boxStyle, usePdf } from '../reader/pdfDoc'
 import TrackPanel from './TrackPanel'
 import SettingsPanel, { type Tool } from './SettingsPanel'
@@ -35,7 +35,6 @@ import {
 } from './editorModel'
 
 const MODE_TEXT: Record<string, string> = { single: '单音频', multi: '多音频', tts: 'AI 配音' }
-const PAPER_MM: Record<string, [number, number]> = { A4: [210, 297], A5: [148, 210], B5: [176, 250] }
 const BASE_WIDTH = 860
 /** 音频库单文件上限（契约 5.4：200 MiB，前端先挡） */
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -61,23 +60,31 @@ const HANDLE_POS: Record<Handle, string> = {
   sw: '-bottom-1.5 -left-1.5 cursor-nesw-resize',
   w: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize',
 }
-
-function paperWidthMm(a: AuxCodeSettings) {
-  const [w, h] = a.paper === 'custom' ? [a.customPaperMm.w, a.customPaperMm.h] : PAPER_MM[a.paper]
-  return a.orientation === 'landscape' ? Math.max(w, h) : Math.min(w, h)
-}
+type Corner = 'nw' | 'ne' | 'sw' | 'se'
+const CORNERS: Corner[] = ['nw', 'ne', 'sw', 'se']
 
 type Drag =
   | { kind: 'create'; page: number; ratio: number; x0: number; y0: number; x1: number; y1: number; rect: DOMRect }
   | { kind: 'move'; key: string; page: number; ratio: number; start: Box; cx: number; cy: number; moved: boolean }
   | { kind: 'resize'; handle: Handle; key: string; page: number; ratio: number; start: Box; cx: number; cy: number; moved: boolean }
   | { kind: 'entry'; cx: number; cy: number; moved: boolean; start: { x: number; y: number }; frame: { w: number; h: number }; pageW: number; pageH: number }
+  /** 入口页上拖四角改点码边长：sx/sy 为手柄所在角的方向（右/下为 1），startMm 为按下时的 entryPageSizeMm */
+  | { kind: 'entryResize'; cx: number; cy: number; sx: 1 | -1; sy: 1 | -1; startMm: number; pxPerMm: number }
+
+/** 入口贴纸在画布上的显示几何（显示像素）。 */
+interface StickerGeometry {
+  pxPerMm: number
+  left: number
+  top: number
+  w: number
+  h: number
+}
 
 /** 入口贴纸外框几何（预览与拖拽起点共用）：有 entryRect 时按归一化坐标，否则外框 = entrySizeMm × 1.18、按 entryCorner 离纸边 8mm。
  *  rect 为外框归一化位置与尺寸（相对显示宽高），供拖拽起点与夹取使用。 */
 function entryStickerGeometry(aux: AuxCodeSettings, displayWidth: number, displayHeight: number) {
-  const pxPerMm = displayWidth / paperWidthMm(aux) // 近似：按纸宽换算
-  const outer = aux.entrySizeMm * 1.18 * pxPerMm
+  const pxPerMm = displayWidth / paperSizeMm(aux)[0] // 近似：按纸宽换算
+  const outer = aux.entrySizeMm * ENTRY_FRAME_RATIO * pxPerMm
   const margin = 8 * pxPerMm
   const r = aux.entryRect
   const w = r && r.w > 0 ? r.w * displayWidth : outer
@@ -87,21 +94,32 @@ function entryStickerGeometry(aux: AuxCodeSettings, displayWidth: number, displa
   return { pxPerMm, left, top, w, h, rect: { x: r ? r.x : left / displayWidth, y: r ? r.y : top / displayHeight, w: w / displayWidth, h: h / displayHeight } }
 }
 
-/** 入口贴纸预览；select 工具下可拖动调整位置，绘制工具下保持不可命中以免挡住画框。 */
+/** 入口页（entryPlacement=cover）：按所选纸张比例的空白页，贴纸外框 = entryPageSizeMm × 1.18、居中。 */
+function coverPageGeometry(aux: AuxCodeSettings, displayWidth: number): StickerGeometry & { displayHeight: number } {
+  const [pw, ph] = paperSizeMm(aux)
+  const pxPerMm = displayWidth / pw
+  const displayHeight = (displayWidth * ph) / pw
+  const outer = aux.entryPageSizeMm * ENTRY_FRAME_RATIO * pxPerMm
+  return { pxPerMm, left: (displayWidth - outer) / 2, top: (displayHeight - outer) / 2, w: outer, h: outer, displayHeight }
+}
+
+/** 入口贴纸预览。嵌入页面时 select 工具下可拖动位置；入口页上提供四角手柄改尺寸；绘制工具下保持不可命中以免挡住画框。 */
 function EntrySticker({
   aux,
-  displayWidth,
-  displayHeight,
+  geometry,
   draggable,
   onPointerDown,
+  onResizeDown,
 }: {
   aux: AuxCodeSettings
-  displayWidth: number
-  displayHeight: number
+  geometry: StickerGeometry
   draggable: boolean
-  onPointerDown: (e: React.PointerEvent) => void
+  onPointerDown?: (e: React.PointerEvent) => void
+  /** 提供时显示四角手柄（入口页） */
+  onResizeDown?: (corner: Corner) => (e: React.PointerEvent) => void
 }) {
-  const { pxPerMm, left, top, w, h } = entryStickerGeometry(aux, displayWidth, displayHeight)
+  const { pxPerMm, left, top, w, h } = geometry
+  const interactive = draggable || !!onResizeDown
   const st = aux.entryStyle
   const frame =
     st === 'focus'
@@ -116,10 +134,10 @@ function EntrySticker({
   const corner = 'absolute h-[18%] w-[18%] border-slate-700'
   return (
     <div
-      onPointerDown={onPointerDown}
-      className={`absolute z-20 ${draggable ? 'cursor-move hover:ring-2 hover:ring-amber-400' : 'pointer-events-none'} ${frame}`}
+      onPointerDown={draggable ? onPointerDown : undefined}
+      className={`absolute z-20 ${interactive ? '' : 'pointer-events-none'} ${draggable ? 'cursor-move hover:ring-2 hover:ring-amber-400' : ''} ${frame}`}
       style={{ left, top, width: w, height: h }}
-      title={`入口码 ${aux.entryCode} · 拖动调整位置`}
+      title={draggable ? `入口码 ${aux.entryCode} · 拖动调整位置` : `入口码 ${aux.entryCode}`}
     >
       <div className="absolute inset-[9%]" style={dotPreviewBg(pxPerMm)} />
       {st === 'focus' && (
@@ -132,6 +150,10 @@ function EntrySticker({
         </>
       )}
       {st === 'flag' && <span className="absolute -top-2.5 left-1 rounded bg-amber-500 px-1 text-[9px] leading-4 text-white">点读入口</span>}
+      {onResizeDown &&
+        CORNERS.map((c) => (
+          <div key={c} onPointerDown={onResizeDown(c)} title="拖动调整大小" className={`absolute z-20 h-3 w-3 rounded-[3px] border border-slate-600 bg-white ${HANDLE_POS[c]}`} />
+        ))}
     </div>
   )
 }
@@ -404,11 +426,27 @@ export default function EditorPage() {
     setDrag({ kind: 'entry', cx: e.clientX, cy: e.clientY, moved: false, start: { x: g.rect.x, y: g.rect.y }, frame: { w: g.rect.w, h: g.rect.h }, pageW, pageH })
   }
 
+  /** 入口页上按下四角手柄：记录手柄方向与当前尺寸，拖动时按中心对称缩放。 */
+  const onEntryResizeDown = (pxPerMm: number) => (corner: Corner) => (e: React.PointerEvent) => {
+    if (tool !== 'select' || e.button !== 0 || !data) return
+    e.stopPropagation()
+    setDrag({ kind: 'entryResize', cx: e.clientX, cy: e.clientY, sx: corner.includes('e') ? 1 : -1, sy: corner.includes('s') ? 1 : -1, startMm: data.aux.entryPageSizeMm, pxPerMm })
+  }
+
   useEffect(() => {
     if (!drag) return
     const move = (e: PointerEvent) => {
       if (drag.kind === 'create') {
         setDrag({ ...drag, x1: (e.clientX - drag.rect.left) / drag.ratio, y1: (e.clientY - drag.rect.top) / drag.ratio })
+        return
+      }
+      if (drag.kind === 'entryResize') {
+        if (!data) return
+        // 手柄沿该角对角线向外的位移即外框每侧的增量，外框以中心对称增长 2×；换算回点码边长并按纸张夹取
+        const grow = (drag.sx * (e.clientX - drag.cx) + drag.sy * (e.clientY - drag.cy)) / 2
+        const mm = Math.round(drag.startMm + (2 * grow) / ENTRY_FRAME_RATIO / drag.pxPerMm)
+        const v = Math.min(entryPageMaxMm(data.aux), Math.max(12, mm))
+        if (v !== data.aux.entryPageSizeMm) update((d) => ({ ...d, aux: { ...d.aux, entryPageSizeMm: v } }))
         return
       }
       if (drag.kind === 'entry') {
@@ -922,6 +960,8 @@ export default function EditorPage() {
     )
 
   const displayWidth = BASE_WIDTH * zoom
+  // 指定了入口区域时不铺贴纸也不加入口页；cover 只显示入口页，first 嵌在第 1 页上
+  const cover = !!data && !data.aux.entryBoxKey && data.aux.entryPlacement === 'cover' ? coverPageGeometry(data.aux, displayWidth) : null
   const excluded = new Set(data?.alignment.excludedBoxKeys ?? [])
   const placedPages = new Map<string, number[]>()
   for (const b of boxes) if (b.audioFileName && b.kind !== 'sentence' && !excluded.has(b.key)) placedPages.set(b.audioFileName, [...(placedPages.get(b.audioFileName) ?? []), b.pageIndex])
@@ -1042,11 +1082,28 @@ export default function EditorPage() {
                 </div>
               )}
               <div className="flex flex-col items-center gap-6">
+                {cover && (
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="text-xs text-slate-400">入口页</div>
+                    <div
+                      className="relative bg-white shadow-sm select-none"
+                      style={{ width: displayWidth, height: cover.displayHeight }}
+                      onPointerDown={(e) => {
+                        if (tool === 'select' && e.target === e.currentTarget) setSelKey(null)
+                      }}
+                    >
+                      <EntrySticker aux={data.aux} geometry={cover} draggable={false} onResizeDown={tool === 'select' ? onEntryResizeDown(cover.pxPerMm) : undefined} />
+                      <div className="pointer-events-none absolute right-0 bottom-2 left-0 text-center text-[11px] text-slate-400">
+                        入口码 {data.aux.entryCode} · {data.aux.entryPageSizeMm}mm · 拖四角调整大小
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {sizes.map((size, i) => {
                   const page = i + 1
                   const ratio = displayWidth / size.width
                   const pageRegion = plan?.pageRegions.get(page)
-                  const showSticker = !data.aux.entryBoxKey && (data.aux.entryPlacement === 'all' || page === 1)
+                  const showSticker = !data.aux.entryBoxKey && data.aux.entryPlacement === 'first' && page === 1
                   return (
                     <div key={page} className="flex flex-col items-center gap-1">
                       <div className="text-xs text-slate-400">第 {page} 页</div>
@@ -1071,8 +1128,7 @@ export default function EditorPage() {
                         {showSticker && (
                           <EntrySticker
                             aux={data.aux}
-                            displayWidth={displayWidth}
-                            displayHeight={size.height * ratio}
+                            geometry={entryStickerGeometry(data.aux, displayWidth, size.height * ratio)}
                             draggable={tool === 'select'}
                             onPointerDown={onEntryDown(data.aux, displayWidth, size.height * ratio)}
                           />
