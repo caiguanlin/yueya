@@ -1,5 +1,6 @@
 # 原版安装包与逆向产物：体积大（约 4 GB），含第三方受版权保护的代码、模型和 .env，不入库
 *.exe
+/PepaPage 读原版-补画面-AI助启蒙_Windows_2.3.6_x64.exe.1
 analysis/app/
 analysis/asar/
 analysis/installer/
