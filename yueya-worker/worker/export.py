@@ -586,9 +586,6 @@ def _draw_entry_sticker(cp: Any, dp: Any, er: Any, aux: dict[str, Any]) -> None:
     draw_placeholder_dots(dp, er, aux["entryCode"], aux)
 
 
-PLACEHOLDER_NOTE = "PLACEHOLDER DOT CODE - NOT OID COMPATIBLE"
-
-
 def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[str, Any]],
                aux: dict[str, Any], with_entry_sticker: bool) -> dict[str, bytes]:
     """返回 {"content": bytes, "codes": bytes?}。integrated 只返回 content（含码点）。
@@ -608,7 +605,6 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
             cp = content.new_page(width=paper_pt[0], height=paper_pt[1])
             dp = codes.new_page(width=paper_pt[0], height=paper_pt[1]) if separate else cp
             _draw_entry_sticker(cp, dp, _cover_entry_rect(aux, paper_pt), aux)
-            dp.insert_text((6, 10), PLACEHOLDER_NOTE, fontsize=5, color=(0.6, 0.6, 0.6))
         for i, sp in enumerate(src):
             page_no = i + 1
             scale, ox, oy = _layout(sp, paper_pt)
@@ -639,8 +635,6 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
             if aux.get("bindingPageNumbers"):
                 cp.insert_textbox(pymupdf.Rect(0, paper_pt[1] - 22, paper_pt[0], paper_pt[1] - 8),
                                   str(page_no), fontsize=9, align=1, color=(0.3, 0.3, 0.3))
-            # 占位标注（不可当作官方码）
-            dp.insert_text((6, 10), PLACEHOLDER_NOTE, fontsize=5, color=(0.6, 0.6, 0.6))
         out = {"content": content.tobytes(garbage=3, deflate=True)}
         if codes is not None:
             out["codes"] = codes.tobytes(garbage=3, deflate=True)
