@@ -68,7 +68,7 @@ export default function ExportPanel({ projectId, beforeExport, onClose }: Props)
         <button onClick={onClose} className="text-slate-400 hover:text-slate-700"><X size={16} /></button>
       </div>
       <div className="mb-3 flex gap-2">
-        {([['oid_zip', 'OID 点读包 (zip)'], ['pdf', '带码 PDF']] as const).map(([v, label]) => (
+        {([['oid_zip', '小蝌蚪 NOB + PDF'], ['pdf', '带码 PDF']] as const).map(([v, label]) => (
           <button
             key={v}
             disabled={running}
@@ -78,6 +78,11 @@ export default function ExportPanel({ projectId, beforeExport, onClose }: Props)
             {label}
           </button>
         ))}
+      </div>
+      <div className="mb-3 space-y-1 text-xs leading-5 text-slate-500">
+        <p>{type === 'oid_zip' ? '下载 ZIP 后解压，按对应小蝌蚪型号的说明导入 .nob；不要直接复制 ZIP。' : '仅导出打印文件。点读时还需要入口码和内容码匹配的 NOB 文件。'}</p>
+        <p>PDF 请按实际尺寸（100%）打印，先点入口码，再点内容区域。</p>
+        <p>格式已对照原版核验，具体型号和打印条件仍需实机测试。</p>
       </div>
       <button
         onClick={start}

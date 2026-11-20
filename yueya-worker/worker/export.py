@@ -1,15 +1,12 @@
 """点读导出（规格第 10 节）：区域与音频规划 → 内容码分配 → 音频剪辑 → 内容 PDF + 码点层 → ZIP。
 
-重要限制：原版 OID 码点图案由未恢复的原生模块生成。本实现的码点层是**占位点阵**：
-每个 4x4 网格单元用 16 个位编码 oidNumber（code-25000）或入口码，外加定位点，
-仅用于版面/流程验证，不兼容任何官方点读笔。readme.txt 中写明。
+码点由有限实测码表生成，音频与入口码在导出时保持一致。硬件识别仍须按型号与打印条件验收。
 """
 from __future__ import annotations
 
 import copy
 import io
 import json
-import logging
 import math
 import re
 import zipfile
@@ -19,8 +16,7 @@ from typing import Any, Callable
 import numpy as np
 
 from . import audio as audio_mod
-
-log = logging.getLogger(__name__)
+from . import oid
 
 AUX_DEFAULTS: dict[str, Any] = {
     "enabled": False, "entryCode": 56001, "contentStartCode": 25001,
@@ -83,6 +79,8 @@ def normalize_aux(raw: dict[str, Any] | None) -> dict[str, Any]:
         aux["entryPageSizeMm"] = max(12.0, min(entry_page_max_mm(aux), float(aux["entryPageSizeMm"])))
     except (TypeError, ValueError) as e:
         raise ExportError(f"辅码设置无效：{e}") from e
+    if aux["removeBlack"] not in ("keep", "remove"):
+        raise ExportError("去黑设置无效")
     # 入口码贴纸自定义位置：前端存贴纸外框 {x,y,w,h}（相对源页宽高的比例 0–1）。
     # 统一转成 float 并夹到 [0,1]（非法值取 0）；不是 dict 一律视为未设置。
     er = aux.get("entryRect")
@@ -466,61 +464,6 @@ def render_clip(src: AudioSource, audio: dict[str, Any], repeat: int, main_audio
     return audio_mod.cut_segments(src.get(main_audio), rate, audio["segments"], repeat)
 
 
-# ---------------------------------------------------------------- 码点（占位）
-def _placeholder_cell_bits(value: int) -> list[int]:
-    return [(value >> i) & 1 for i in range(16)]
-
-
-def draw_placeholder_dots(page: Any, rect: Any, value: int, aux: dict[str, Any], color=(0, 0, 0)) -> int:
-    """在 rect（pt）内平铺占位点阵。网格 0.3 mm 间距；每 5x5 格为一个单元：
-    左上角定位点 + 4x4 数据位（1 = 点偏右上，0 = 点偏左下）。返回点数。"""
-    # 以栅格图块平铺（numpy np.tile），避免整页区域产生数十万个矢量点导致过慢/过大。
-    import os
-
-    from PIL import Image
-
-    res = int(os.getenv("PLACEHOLDER_DOT_DPI", "300"))
-    w_px = max(1, int(round(rect.width / 72 * res)))
-    h_px = max(1, int(round(rect.height / 72 * res)))
-    if w_px * h_px > 60_000_000:
-        raise ExportError(f"码点区域过大（{w_px}x{h_px} px）")
-    tile = placeholder_tile(value, aux, res)
-    th, tw = tile.shape
-    alpha = np.tile(tile, (h_px // th + 1, w_px // tw + 1))[:h_px, :w_px]
-    rgba = np.zeros((h_px, w_px, 4), dtype=np.uint8)
-    rgba[..., 0] = int(color[0] * 255)
-    rgba[..., 1] = int(color[1] * 255)
-    rgba[..., 2] = int(color[2] * 255)
-    rgba[..., 3] = alpha
-    buf = io.BytesIO()
-    Image.fromarray(rgba, "RGBA").save(buf, "PNG", optimize=True)
-    page.insert_image(rect, stream=buf.getvalue(), keep_proportion=False, overlay=True)
-    return int((alpha > 0).sum())
-
-
-def placeholder_tile(value: int, aux: dict[str, Any], res: int = 300) -> np.ndarray:
-    """一个占位编码单元（5x5 格，格距约 0.3 mm）：左上定位点 + 4x4 数据位（1 偏右上，0 偏左下）。
-    返回 uint8 alpha 图块（255=点）。"""
-    pitch = max(3, int(round(0.3 / 25.4 * res)))
-    dot = max(1, int(round(int(aux["dotSize"]) * res / int(aux["dpi"]))))
-    shift = max(1, pitch // 4)
-    bits = _placeholder_cell_bits(value & 0xFFFF)
-    tile = np.zeros((pitch * 5, pitch * 5), dtype=np.uint8)
-    for lr in range(5):
-        for lc in range(5):
-            if lr == 0 and lc == 0:
-                dx = dy = 0
-            elif lr == 0 or lc == 0:
-                continue
-            else:
-                b = bits[(lr - 1) * 4 + (lc - 1)]
-                dx, dy = (shift, -shift) if b else (-shift, shift)
-            cy = lr * pitch + pitch // 2 + dy - dot // 2
-            cx = lc * pitch + pitch // 2 + dx - dot // 2
-            tile[max(0, cy):cy + dot, max(0, cx):cx + dot] = 255
-    return tile
-
-
 # ---------------------------------------------------------------- PDF
 def _layout(src_page: Any, paper_pt: tuple[float, float]) -> tuple[float, float, float]:
     cw, ch = src_page.rect.width, src_page.rect.height
@@ -583,7 +526,29 @@ def _draw_entry_sticker(cp: Any, dp: Any, er: Any, aux: dict[str, Any]) -> None:
     cp.draw_rect(er, color=(0.9, 0.3, 0.2), width=1.2)
     cp.insert_textbox(pymupdf.Rect(er.x0, er.y1 + 1, er.x1 + 30, er.y1 + 14),
                       f"ENTRY {aux['entryCode']}", fontsize=7, color=(0.9, 0.3, 0.2))
-    draw_placeholder_dots(dp, er, aux["entryCode"], aux)
+    oid.draw_dots(dp, er, aux["entryCode"], aux)
+
+
+def _draw_content(page: Any, source: Any, page_index: int, rect: Any, remove_black: bool) -> None:
+    if not remove_black:
+        page.show_pdf_page(rect, source, page_index)
+        return
+    import pymupdf
+    from PIL import Image
+
+    # 内容层去黑后再叠加独立黑色码点。CMY 保留深色视觉，K 通道恒为 0。
+    source_page = source[page_index]
+    width = math.ceil(source_page.rect.width * 300 / 72)
+    height = math.ceil(source_page.rect.height * 300 / 72)
+    if width * height > 60_000_000:
+        raise ExportError("内容页过大，无法在 300 DPI 下去黑，请先裁切或缩小源 PDF")
+    pix = source_page.get_pixmap(dpi=300, colorspace=pymupdf.csRGB, alpha=False)
+    rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+    cmyk = np.zeros((pix.height, pix.width, 4), dtype=np.uint8)
+    cmyk[..., :3] = 255 - rgb
+    buf = io.BytesIO()
+    Image.fromarray(cmyk, "CMYK").save(buf, "JPEG", quality=95)
+    page.insert_image(rect, stream=buf.getvalue(), keep_proportion=False)
 
 
 def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[str, Any]],
@@ -618,8 +583,8 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
                                     oy + (b["y"] + b["height"]) * k * scale)
 
             cp = content.new_page(width=paper_pt[0], height=paper_pt[1])
-            cp.show_pdf_page(pymupdf.Rect(ox, oy, ox + sp.rect.width * scale, oy + sp.rect.height * scale),
-                             src, i)
+            _draw_content(cp, src, i, pymupdf.Rect(ox, oy, ox + sp.rect.width * scale, oy + sp.rect.height * scale),
+                          aux["removeBlack"] == "remove")
             dp = codes.new_page(width=paper_pt[0], height=paper_pt[1]) if separate else cp
             page_rect = pymupdf.Rect(0, 0, paper_pt[0], paper_pt[1])
             for r in sorted((r for r in regions if r["pageIndex"] == page_no), key=lambda r: r["priority"]):
@@ -627,7 +592,7 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
                 if rect.is_empty:
                     continue
                 value = r["code"] if r.get("isEntry") else r["code"] - 25000
-                draw_placeholder_dots(dp, rect, value, aux)
+                oid.draw_dots(dp, rect, value, aux)
             if with_entry_sticker and not cover and page_no == 1:
                 er = _entry_rect(aux, paper_pt, (sp.rect.width, sp.rect.height), (scale, ox, oy))
                 if not er.is_empty:
@@ -651,6 +616,7 @@ README = """阅芽绘本点读导出包
 
 内容：
   {pdf_names}
+  {nob_name}   小蝌蚪 NOB V3 点读文件
   1/<code>.mp3   内容音频，文件名为内容码（{code_range}）
   {cover_line}
   codes.json     区域 → 码 → 音频 对照表
@@ -658,11 +624,12 @@ README = """阅芽绘本点读导出包
 设置：dpi={dpi} 点大小={dot} 纸张={paper} {orient} 打印方式={mode} 层级={level}
 
 重要说明：
-  * 码点层为本复刻实现的【占位点阵】：原版 OID 原生码点图案/编码算法未恢复，
-    此处每个单元用 4x4 位编码 oidNumber(=code-25000) 或入口码，仅用于版面与流程验证，
-    与任何官方/第三方点读笔都【不兼容】，打印后无法被点读笔识别。
-  * removeBlack=remove（去黑/CMYK 无 K）未实现，按 keep 输出 RGB 矢量 PDF。
-  * imageCode（图片区域铺码）未实现，已忽略。
+  * 解压 ZIP 后，将 .nob 按对应小蝌蚪型号的说明导入；不要把 ZIP、PDF 或散装 MP3 当作点读文件。
+    具体存储目录/配套软件依型号而异，本包未进行实体设备验收。
+  * 先点入口码选择本书，再点内容区域；避免同时导入入口码相同的其他书籍。
+  * 码点层使用已恢复的 OID 码表；具体点读笔型号与打印条件尚待实机验收。
+  * removeBlack=remove 时，内容层以 300 DPI 转为 CMYK 且 K=0；码点保持独立物理精度。
+  * PDF 必须按实际尺寸（100%）打印，禁止适合页面或多页拼版缩放。
 {extra}"""
 
 
@@ -670,7 +637,11 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
                progress: Callable[[int], None] | None = None) -> dict[str, Any]:
     """执行导出并上传，返回 {fileKey, codeCount, regionCount}。"""
     prog = progress or (lambda _p: None)
+    if export_type not in ("oid_zip", "pdf"):
+        raise ExportError(f"不支持的导出类型：{export_type}")
     aux = normalize_aux(storage.read_json("aux-code.json"))
+    if aux.get("imageCode") != "off":
+        raise ExportError("图片自动铺码尚未支持，请关闭插图辅码，或使用手动铺码区域后再导出")
     ocr = storage.read_json("book-ocr-reviewed.json") or storage.read_json("book-ocr.json")
     mode = project.get("audioMode") or "single"
     alignment = storage.read_json("book-alignment.json")
@@ -719,7 +690,9 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
     rate = audio_mod.TARGET_RATE
     written = 0
     # 码值不再按音频去重，几个区域可能放同一段音频：按音频键缓存已编码的 mp3，直接复制一份不重复剪辑编码
-    encoded: dict[str, Path | None] = {}
+    encoded: dict[str, Path] = {}
+    nob_audio: dict[int, bytes] = {}
+    cover_audio: bytes | None = None
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for k, data in pdfs.items():
             z.writestr(pdf_names[k], data)
@@ -728,38 +701,58 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
             if akey not in encoded:
                 clip = render_clip(src, r["audio"], r["repeat"])
                 if len(clip) < rate * MIN_SEGMENT:
-                    encoded[akey] = None
-                else:
-                    mp3 = tmp / f"{code}.mp3"
-                    audio_mod.encode_mp3(clip, rate, mp3)
-                    encoded[akey] = mp3
-            if encoded[akey] is None:
-                log.warning("码 %s 音频为空，跳过", code)
-                continue
-            z.write(encoded[akey], f"1/{code}.mp3")
+                    raise ExportError(f"内容码 {code} 的音频剪辑结果为空，请检查音频和时间范围")
+                mp3 = tmp / f"{code}.mp3"
+                audio_mod.encode_mp3(clip, rate, mp3)
+                encoded[akey] = mp3
+            nob_audio[code] = encoded[akey].read_bytes()
+            z.writestr(f"1/{code}.mp3", nob_audio[code])
             written += 1
             prog(40 + int(50 * (n + 1) / max(1, len(by_code))))
         cover = False
         if entry_region is not None:
             clip = render_clip(src, entry_region["audio"], entry_region["repeat"])
-            if len(clip):
-                mp3 = tmp / "cover.mp3"
-                audio_mod.encode_mp3(clip, rate, mp3)
-                z.write(mp3, "cover.mp3")
-                cover = True
+            if len(clip) < rate * MIN_SEGMENT:
+                raise ExportError(f"入口码 {aux['entryCode']} 的音频剪辑结果为空，请检查音频和时间范围")
+            mp3 = tmp / "cover.mp3"
+            audio_mod.encode_mp3(clip, rate, mp3)
+            cover_audio = mp3.read_bytes()
+            z.writestr("cover.mp3", cover_audio)
+            cover = True
         if written == 0:
             raise ExportError("所有区域音频剪辑结果为空")
-        z.writestr("codes.json", json.dumps({"entryCode": aux["entryCode"], "regions": table},
-                                            ensure_ascii=False, indent=1))
         codes_used = sorted(by_code)
+        padding_codes = [code for code in range(codes_used[0], codes_used[-1] + 1) if code not in nob_audio]
+        if padding_codes or cover_audio is None:
+            silent = tmp / "silence.mp3"
+            audio_mod.encode_mp3(np.zeros(rate // 4, dtype=np.int16), rate, silent)
+            silence = silent.read_bytes()
+            for code in padding_codes:
+                nob_audio[code] = silence
+                z.writestr(f"1/{code}.mp3", silence)
+            if cover_audio is None:
+                cover_audio = silence
+                z.writestr("cover.mp3", cover_audio)
+        from . import nob
+
+        nob_name = nob.nob_filename(title, aux["entryCode"])
+        nob_bytes = nob.build_nob(title, aux["entryCode"], nob_audio, cover_audio)
+        nob.validate_nob(nob_bytes)
+        z.writestr(nob_name, nob_bytes)
+        z.writestr("codes.json", json.dumps({"entryCode": aux["entryCode"], "regions": table,
+                                            "nobFile": nob_name, "silentPaddingCodes": padding_codes,
+                                            "silentEntry": not cover, "hardwareVerified": False},
+                                           ensure_ascii=False, indent=1))
         z.writestr("readme.txt", README.format(
+            nob_name=nob_name,
             pdf_names="\n  ".join(pdf_names[k] for k in pdfs),
             code_range=f"{codes_used[0]}–{codes_used[-1]}" if codes_used else "无",
-            cover_line="cover.mp3      入口音频" if cover else "(无入口音频：未设置 entryBoxKey)",
+            cover_line="cover.mp3      入口音频" if cover else "cover.mp3      静音入口（未指定入口音频，点击后只选书）",
             dpi=aux["dpi"], dot=aux["dotSize"], paper=aux["paper"], orient=aux["orientation"],
             mode=aux["printMode"], level=aux["level"],
             extra=f"  * 入口码 {aux['entryCode']}"
                   + ("（单独一页，位于内容页之前，不计入页码）" if entry_region is None and aux["entryPlacement"] == "cover" else "")
+                  + (f"\n  * 为保持已有码值，空号码 {', '.join(map(str, padding_codes))} 以静音补齐；不新增铺码区域。" if padding_codes else "")
                   + "\n"))
     key = storage.upload_from(f"exports/{export_id}.zip", zip_path, "application/zip")
     prog(100)

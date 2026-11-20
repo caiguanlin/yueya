@@ -297,7 +297,10 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
           </div>
           {audioMode === 'single' && (
             <Row label="插图辅码">
-              <Seg value={aux.imageCode} onChange={(imageCode) => set({ imageCode })} options={[['off', '关闭'], ['page', '整页'], ['caption', '图注']]} />
+              <div className="space-y-1">
+                <Seg value={aux.imageCode} onChange={(imageCode) => set({ imageCode })} options={[['off', '关闭']]} />
+                <div className="text-[11px] leading-4 text-slate-400">自动铺码暂未支持，请用「手动铺码」添加插图区域。</div>
+              </div>
             </Row>
           )}
           <Row label="黑板处理">

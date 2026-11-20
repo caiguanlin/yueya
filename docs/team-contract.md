@@ -47,7 +47,7 @@
 | POST | /book-projects/{id}/confirm-ocr | body `{sentenceCount?}`；仅 tts 模式；设 ocrConfirmed=true、步骤3 pending、currentStepIndex=3、status processing，投递 `book_tts` 任务 |
 | POST | /book-projects/{id}/realign | 规格 hse：前三步全 completed 只重置步骤3并投递 `book_realign`；否则等同全重试 `book_full` |
 | POST | /book-projects/{id}/retry | 已有；允许 failed 项目 |
-| POST | /book-projects/{id}/exports | body `{type:"oid_zip"|"pdf"}`，投递 `book_export` 任务，返回 `{exportId}` |
+| POST | /book-projects/{id}/exports | body `{type:"oid_zip"|"pdf"}`，投递 `book_export` 任务，返回 `{exportId}`。`oid_zip` 下载容器包含真实 OID PDF、小蝌蚪 NOB V3、MP3、映射及导入说明；具体型号仍需实机验证 |
 | GET | /book-exports/{exportId} | `{id,projectId,type,status:queued/running/succeeded/failed,progress,error,fileName,url?}`，succeeded 时带签名 url |
 | POST | /book-courseware/export | body `{projectIds:[],folderIds:[]}`，服务端生成 `.nexusbookpkg`（zip：manifest.json + projects/<id>/文件），返回 `{url,fileName}`；仅 completed 项目 |
 | POST | /book-courseware/import | multipart file；按规格第 11 节恢复到 body `folderId`（query 参数），返回导入项目列表 |
@@ -61,6 +61,8 @@ ProjectStatus 增加 `awaiting_review`? —— 不增加。tts 等待校对的�
 Redis Stream 消息 `{taskId, taskType}`；taskType：`book_full`、`book_realign`、`book_tts`、`book_export`。worker 直接用 oss2 读写项目文件（配置同 server，写在 worker/.env）。进度回调用现有 `/internal/tasks/{taskId}/progress`；导出任务回调 `/internal/exports/{exportId}/progress`（server 新增，字段 status/progress/error/fileName）。`/internal/tasks/{taskId}` 详情增加 `ossPrefix`。
 
 处理要求：不伪造成功；真实 PDF 渲染（pymupdf）、真实 OCR（rapidocr-onnxruntime）、音频转换（PyAV 或 imageio-ffmpeg 自带 ffmpeg）、ASR（faster-whisper，模型可配）、对齐、TTS（KittenTTS 0.8 micro ONNX 模型，目录由 `KITTEN_MODEL_DIR` 指定，8 个英文声线，输出 24 kHz 16 位单声道 WAV；缺模型或音素库时报错，不回退到 SAPI），点读 ZIP/PDF 导出（PyMuPDF 生成内容 PDF + 码点层，pydub/av 剪辑 mp3）。
+
+- 点读导出使用 `worker/oid.py` 的有限实测码表和 `worker/nob.py` 的 NOB V3 编码器。内容码空洞用静音音频填充，保留 `codeOffsets` 不重排；未指定入口音频时写静音入口。`codes.json` 增加 `nobFile`、`silentPaddingCodes`、`silentEntry`、`hardwareVerified:false`。实际区域音频为空、码域不支持或 `imageCode!=off` 时导出失败，不回退占位图案。`removeBlack=remove` 内容层 CMYK K=0，码点物理尺寸独立保持；用法和实机验收见 `docs/xiaokedou-printing.md`。
 
 ## 4. 前端路由（yueya-web）
 
