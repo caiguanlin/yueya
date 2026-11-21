@@ -8,7 +8,7 @@ import { ArrowLeft, FileText, Loader2, Music, Save, Share2, X, ZoomIn, ZoomOut }
 import { projectApi, storageApi, uploadToOss } from '../../api/books'
 import { audioLibraryApi, bookActionApi, projectFilesApi } from '../../api/projectFiles'
 import type { BookProject } from '../../api/types'
-import { ENTRY_FRAME_RATIO, entryPageMaxMm, paperSizeMm, type AnalysisLine, type AsrResult, type AudioLibraryItem, type AuxCodeSettings, type Box, type RecognizedLine } from '../../api/editorTypes'
+import { ENTRY_FRAME_RATIO, entryPageMaxMm, paperSizeMm, type AnalysisLine, type AsrResult, type AudioLibraryItem, type AuxCodeSettings, type Box, type PageSizeMm, type RecognizedLine } from '../../api/editorTypes'
 import { PdfPage, boxStyle, usePdf } from '../reader/pdfDoc'
 import TrackPanel from './TrackPanel'
 import SettingsPanel, { type Tool } from './SettingsPanel'
@@ -84,8 +84,8 @@ interface StickerGeometry {
 
 /** 入口贴纸外框几何（预览与拖拽起点共用）：有 entryRect 时按归一化坐标，否则外框 = entrySizeMm × 1.18、按 entryCorner 离纸边 8mm。
  *  rect 为外框归一化位置与尺寸（相对显示宽高），供拖拽起点与夹取使用。 */
-function entryStickerGeometry(aux: AuxCodeSettings, displayWidth: number, displayHeight: number) {
-  const pxPerMm = displayWidth / paperSizeMm(aux)[0] // 近似：按纸宽换算
+function entryStickerGeometry(aux: AuxCodeSettings, displayWidth: number, displayHeight: number, bookPageMm?: PageSizeMm | null) {
+  const pxPerMm = displayWidth / paperSizeMm(aux, bookPageMm)[0] // 近似：按纸宽换算（原版纸张时即原书实际宽度）
   const outer = aux.entrySizeMm * ENTRY_FRAME_RATIO * pxPerMm
   const margin = 8 * pxPerMm
   const r = aux.entryRect
@@ -97,11 +97,12 @@ function entryStickerGeometry(aux: AuxCodeSettings, displayWidth: number, displa
 }
 
 /** 入口页（entryPlacement=cover）：按所选纸张比例的空白页，贴纸外框 = entryPageSizeMm × 1.18、居中。 */
-function coverPageGeometry(aux: AuxCodeSettings, displayWidth: number): StickerGeometry & { displayHeight: number } {
-  const [pw, ph] = paperSizeMm(aux)
+function coverPageGeometry(aux: AuxCodeSettings, displayWidth: number, bookPageMm?: PageSizeMm | null): StickerGeometry & { displayHeight: number } {
+  const [pw, ph] = paperSizeMm(aux, bookPageMm)
   const pxPerMm = displayWidth / pw
   const displayHeight = (displayWidth * ph) / pw
-  const outer = aux.entryPageSizeMm * ENTRY_FRAME_RATIO * pxPerMm
+  const sizeMm = Math.min(entryPageMaxMm(aux, bookPageMm), aux.entryPageSizeMm)
+  const outer = sizeMm * ENTRY_FRAME_RATIO * pxPerMm
   return { pxPerMm, left: (displayWidth - outer) / 2, top: (displayHeight - outer) / 2, w: outer, h: outer, displayHeight }
 }
 
@@ -204,6 +205,20 @@ export default function EditorPage() {
   const asrInflight = useRef(new Set<string>())
   const scrollRef = useRef<HTMLDivElement>(null)
   const { doc, sizes, error: pdfErr } = usePdf(pdfUrl)
+  /** 原书第 1 页精确尺寸（mm = OCR scale=2 像素 × 25.4 / 144，与 worker 源页 pt/MM 一致） */
+  const bookPageMm = useMemo<PageSizeMm | null>(
+    () => (sizes[0] ? { w: (sizes[0].width * 25.4) / 144, h: (sizes[0].height * 25.4) / 144 } : null),
+    [sizes],
+  )
+
+  // paper=original 在 PDF 尺寸就绪前可能按总上限 400mm 暂存；就绪后按原书首页尺寸同步夹取 entryPageSizeMm（不标脏）
+  useEffect(() => {
+    if (!bookPageMm || !data || data.aux.paper !== 'original') return
+    const max = entryPageMaxMm(data.aux, bookPageMm)
+    if (data.aux.entryPageSizeMm > max) {
+      setData((d) => (d ? { ...d, aux: { ...d.aux, entryPageSizeMm: max } } : d))
+    }
+  }, [bookPageMm, data])
 
   const mode = project?.audioMode ?? 'single'
 
@@ -455,7 +470,7 @@ export default function EditorPage() {
   const onEntryDown = (aux: AuxCodeSettings, pageW: number, pageH: number) => (e: React.PointerEvent) => {
     if (tool !== 'select' || e.button !== 0) return
     e.stopPropagation()
-    const g = entryStickerGeometry(aux, pageW, pageH)
+    const g = entryStickerGeometry(aux, pageW, pageH, bookPageMm)
     setDrag({ kind: 'entry', cx: e.clientX, cy: e.clientY, moved: false, start: { x: g.rect.x, y: g.rect.y }, frame: { w: g.rect.w, h: g.rect.h }, pageW, pageH })
   }
 
@@ -463,7 +478,8 @@ export default function EditorPage() {
   const onEntryResizeDown = (pxPerMm: number) => (corner: Corner) => (e: React.PointerEvent) => {
     if (tool !== 'select' || e.button !== 0 || !data) return
     e.stopPropagation()
-    setDrag({ kind: 'entryResize', cx: e.clientX, cy: e.clientY, sx: corner.includes('e') ? 1 : -1, sy: corner.includes('s') ? 1 : -1, startMm: data.aux.entryPageSizeMm, pxPerMm })
+    const startMm = Math.min(entryPageMaxMm(data.aux, bookPageMm), data.aux.entryPageSizeMm)
+    setDrag({ kind: 'entryResize', cx: e.clientX, cy: e.clientY, sx: corner.includes('e') ? 1 : -1, sy: corner.includes('s') ? 1 : -1, startMm, pxPerMm })
   }
 
   useEffect(() => {
@@ -478,7 +494,7 @@ export default function EditorPage() {
         // 手柄沿该角对角线向外的位移即外框每侧的增量，外框以中心对称增长 2×；换算回点码边长并按纸张夹取
         const grow = (drag.sx * (e.clientX - drag.cx) + drag.sy * (e.clientY - drag.cy)) / 2
         const mm = Math.round(drag.startMm + (2 * grow) / ENTRY_FRAME_RATIO / drag.pxPerMm)
-        const v = Math.min(entryPageMaxMm(data.aux), Math.max(12, mm))
+        const v = Math.min(entryPageMaxMm(data.aux, bookPageMm), Math.max(12, mm))
         if (v !== data.aux.entryPageSizeMm) update((d) => ({ ...d, aux: { ...d.aux, entryPageSizeMm: v } }))
         return
       }
@@ -534,7 +550,7 @@ export default function EditorPage() {
     }
     // defaultBox 依赖 data/sizes，已在依赖中
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drag, sizes, tool, data, applyBox, update])
+  }, [drag, sizes, bookPageMm, tool, data, applyBox, update])
 
   // ---------- 多音频拖放绑定 ----------
   const placeAudio = (fileName: string, page: number, cx: number, cy: number, target?: EditorBox) => {
@@ -994,7 +1010,7 @@ export default function EditorPage() {
 
   const displayWidth = BASE_WIDTH * zoom
   // 指定了入口区域时不铺贴纸也不加入口页；cover 只显示入口页，first 嵌在第 1 页上
-  const cover = !!data && !data.aux.entryBoxKey && data.aux.entryPlacement === 'cover' ? coverPageGeometry(data.aux, displayWidth) : null
+  const cover = !!data && !data.aux.entryBoxKey && data.aux.entryPlacement === 'cover' ? coverPageGeometry(data.aux, displayWidth, bookPageMm) : null
   const excluded = new Set(data?.alignment.excludedBoxKeys ?? [])
   const placedPages = new Map<string, number[]>()
   for (const b of boxes) if (b.audioFileName && b.kind !== 'sentence' && !excluded.has(b.key)) placedPages.set(b.audioFileName, [...(placedPages.get(b.audioFileName) ?? []), b.pageIndex])
@@ -1083,7 +1099,7 @@ export default function EditorPage() {
             onTool={setTool}
             // 换辅码粒度后区域集合整个换掉，旧码值没有可沿用的对象，清空后从内容起始码重编
             onChange={(aux) => update((d) => ({ ...d, aux, alignment: aux.level === d.aux.level ? d.alignment : clearCodeOffsets(d.alignment) }))}
-            bookPageMm={sizes[0] ? { w: Math.round((sizes[0].width * 25.4) / 144), h: Math.round((sizes[0].height * 25.4) / 144) } : null}
+            bookPageMm={bookPageMm}
             showCodes={showCodes}
             onShowCodes={setShowCodes}
             onRenumber={renumberCodes}
@@ -1144,7 +1160,7 @@ export default function EditorPage() {
                     >
                       <EntrySticker aux={data.aux} geometry={cover} draggable={false} onResizeDown={tool === 'select' ? onEntryResizeDown(cover.pxPerMm) : undefined} />
                       <div className="pointer-events-none absolute right-0 bottom-2 left-0 text-center text-[11px] text-slate-400">
-                        入口码 {data.aux.entryCode} · {data.aux.entryPageSizeMm}mm · 拖四角调整大小
+                        入口码 {data.aux.entryCode} · {Math.min(entryPageMaxMm(data.aux, bookPageMm), data.aux.entryPageSizeMm)}mm · 拖四角调整大小
                       </div>
                     </div>
                   </div>
@@ -1194,7 +1210,7 @@ export default function EditorPage() {
                         {showSticker && (
                           <EntrySticker
                             aux={data.aux}
-                            geometry={entryStickerGeometry(data.aux, displayWidth, size.height * ratio)}
+                            geometry={entryStickerGeometry(data.aux, displayWidth, size.height * ratio, bookPageMm)}
                             draggable={tool === 'select'}
                             onPointerDown={onEntryDown(data.aux, displayWidth, size.height * ratio)}
                           />

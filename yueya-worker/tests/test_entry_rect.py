@@ -207,3 +207,67 @@ def test_build_pdfs_with_entry_rect():
     assert all(d["rect"].x0 >= -1 and d["rect"].y0 >= -1 for d in drawings)
     assert all(d["rect"].x1 <= rect.x1 + 1 and d["rect"].y1 <= rect.y1 + 1 for d in drawings)
     doc.close()
+
+
+def test_original_paper_normalize_and_size():
+    # original 纸张合法，非法纸张回退 A4
+    assert export.normalize_aux({"paper": "original"})["paper"] == "original"
+    assert export.normalize_aux({"paper": "letter"})["paper"] == "A4"
+    # paper=original 且未知原书尺寸时，保留较大 entryPageSizeMm（不超过 400），避免大书被按 A4 误裁
+    assert export.normalize_aux({"paper": "original", "entryPageSizeMm": 220})["entryPageSizeMm"] == 220.0
+    assert export.normalize_aux({"paper": "original", "entryPageSizeMm": 999})["entryPageSizeMm"] == 400.0
+    # 提供原书尺寸时精确按短边夹取，且不受 orientation 影响（横版原书即使 orientation=portrait 也保留宽>高）
+    aux = export.normalize_aux({"paper": "original", "orientation": "portrait", "entryPageSizeMm": 999}, original_mm=(260, 180))
+    assert export.paper_size_mm(aux, original_mm=(260, 180)) == (260.0, 180.0)
+    # floor((180 - 16) / 1.18) = 138
+    assert aux["entryPageSizeMm"] == 138.0
+
+
+def test_build_pdfs_original_paper_keeps_each_page_size():
+    # 混合尺寸源 PDF：第 1 页 260×180mm 横版，第 2 页 150×150mm 方形
+    w1, h1 = 260 * export.MM, 180 * export.MM
+    w2, h2 = 150 * export.MM, 150 * export.MM
+    src = pymupdf.open()
+    src.new_page(width=w1, height=h1).insert_text((40, 60), "landscape page")
+    src.new_page(width=w2, height=h2).insert_text((40, 60), "square page")
+    pdf_bytes = src.tobytes()
+    src.close()
+
+    # 即使 orientation=portrait，也按原 PDF 各页尺寸与方向输出；图码分离同样一致
+    aux = export.normalize_aux({"paper": "original", "orientation": "portrait", "printMode": "separate", "entryPlacement": "cover"})
+    out = export.build_pdfs(pdf_bytes, None, [], aux, with_entry_sticker=True)
+    content = pymupdf.open(stream=out["content"], filetype="pdf")
+    codes = pymupdf.open(stream=out["codes"], filetype="pdf")
+    assert content.page_count == codes.page_count == 3
+    # 入口页沿用第 1 页尺寸，内容页 1/2 各自保留原尺寸
+    for doc in (content, codes):
+        assert abs(doc[0].rect.width - w1) < 0.5 and abs(doc[0].rect.height - h1) < 0.5
+        assert abs(doc[1].rect.width - w1) < 0.5 and abs(doc[1].rect.height - h1) < 0.5
+        assert abs(doc[2].rect.width - w2) < 0.5 and abs(doc[2].rect.height - h2) < 0.5
+    # 入口页默认铺满：按第 1 页短边 180mm 夹取为 138mm 并居中（oid.draw_dots 可能分带插图，求并集）
+    img_rect = pymupdf.Rect()
+    for img in codes[0].get_images():
+        img_rect |= codes[0].get_image_rects(img[0])[0]
+    assert abs(img_rect.width - 138 * export.MM) < 1 and abs(img_rect.height - 138 * export.MM) < 1
+    assert abs((img_rect.x0 + img_rect.x1) / 2 - w1 / 2) < 1
+    assert abs((img_rect.y0 + img_rect.y1) / 2 - h1 / 2) < 1
+    content.close()
+    codes.close()
+
+
+def test_build_pdfs_original_paper_large_cover_not_clipped_to_a4():
+    # 300×300mm 大尺寸原版书，用户设置入口页点码 220mm（超过 A4 的 164mm），导出应完整保留 220mm
+    side_pt = 300 * export.MM
+    src = pymupdf.open()
+    src.new_page(width=side_pt, height=side_pt).insert_text((40, 60), "big page")
+    pdf_bytes = src.tobytes()
+    src.close()
+
+    aux = export.normalize_aux({"paper": "original", "entryPlacement": "cover", "entryPageSizeMm": 220})
+    out = export.build_pdfs(pdf_bytes, None, [], aux, with_entry_sticker=True)
+    doc = pymupdf.open(stream=out["content"], filetype="pdf")
+    assert doc.page_count == 2
+    assert abs(doc[0].rect.width - side_pt) < 0.5 and abs(doc[0].rect.height - side_pt) < 0.5
+    img_rect = doc[0].get_image_rects(doc[0].get_images()[0][0])[0]
+    assert abs(img_rect.width - 220 * export.MM) < 1
+    doc.close()

@@ -52,7 +52,7 @@ def _clamp01(v: Any) -> float:
     return max(0.0, min(1.0, f))
 
 
-def normalize_aux(raw: dict[str, Any] | None) -> dict[str, Any]:
+def normalize_aux(raw: dict[str, Any] | None, original_mm: tuple[float, float] | None = None) -> dict[str, Any]:
     aux = copy.deepcopy(AUX_DEFAULTS)
     if isinstance(raw, dict):
         for k, v in raw.items():
@@ -67,6 +67,8 @@ def normalize_aux(raw: dict[str, Any] | None) -> dict[str, Any]:
         aux["level"] = "paragraph"
     if aux["printMode"] not in ("integrated", "separate"):
         aux["printMode"] = "integrated"
+    if aux["paper"] not in ("A4", "A5", "B5", "original", "custom"):
+        aux["paper"] = "A4"
     # 「每页都铺」(all) 已取消，旧数据连同其他非法值一起回退 first
     if aux["entryPlacement"] not in ("first", "cover"):
         aux["entryPlacement"] = "first"
@@ -75,8 +77,8 @@ def normalize_aux(raw: dict[str, Any] | None) -> dict[str, Any]:
         aux["entryCode"] = int(aux["entryCode"])
         aux["boxPadding"] = float(aux["boxPadding"])
         aux["entrySizeMm"] = max(12.0, min(40.0, float(aux["entrySizeMm"])))
-        # 入口页点码按纸张夹取（与前端 normalizeAuxCode 一致），纸张在 paper_size_mm 里已自行兜底
-        aux["entryPageSizeMm"] = max(12.0, min(entry_page_max_mm(aux), float(aux["entryPageSizeMm"])))
+        # 入口页点码按纸张夹取（与前端 normalizeAuxCode 一致），paper=original 且未知原书尺寸时暂按总上限 400
+        aux["entryPageSizeMm"] = max(12.0, min(entry_page_max_mm(aux, original_mm), float(aux["entryPageSizeMm"])))
     except (TypeError, ValueError) as e:
         raise ExportError(f"辅码设置无效：{e}") from e
     if aux["removeBlack"] not in ("keep", "remove"):
@@ -95,7 +97,12 @@ def content_code_limit(aux: dict[str, Any]) -> int:
     return 26000 if aux["dpi"] == "600" else 25310
 
 
-def paper_size_mm(aux: dict[str, Any]) -> tuple[float, float]:
+def paper_size_mm(aux: dict[str, Any], original_mm: tuple[float, float] | None = None) -> tuple[float, float]:
+    if aux["paper"] == "original":
+        if original_mm is not None and original_mm[0] > 0 and original_mm[1] > 0:
+            # 原版直接保留原 PDF 宽高与方向，不受 orientation 影响
+            return float(original_mm[0]), float(original_mm[1])
+        return float(PAPERS_MM["A4"][0]), float(PAPERS_MM["A4"][1])
     if aux["paper"] == "custom":
         c = aux.get("customPaperMm") or {}
         w = max(30.0, min(600.0, float(c.get("w") or 210)))
@@ -109,12 +116,19 @@ def paper_size_mm(aux: dict[str, Any]) -> tuple[float, float]:
     return float(w), float(h)
 
 
-def entry_page_max_mm(aux: dict[str, Any]) -> float:
-    """入口页点码边长上限（mm）：让贴纸外框（点码 × 1.18）落在纸张短边减两侧留白之内，再不超过 400；
-    最小 12 保证范围有效。A4 竖版为 164。与前端 entryPageMaxMm 一致。"""
-    w, h = paper_size_mm(aux)
+def _entry_page_max_for_mm(w: float, h: float) -> float:
     frame_max = math.floor(min(w, h)) - 2 * ENTRY_MARGIN_MM
     return max(12.0, min(ENTRY_PAGE_SIZE_CAP_MM, float(math.floor(frame_max / ENTRY_FRAME_RATIO))))
+
+
+def entry_page_max_mm(aux: dict[str, Any], original_mm: tuple[float, float] | None = None) -> float:
+    """入口页点码边长上限（mm）：让贴纸外框（点码 × 1.18）落在纸张短边减两侧留白之内，再不超过 400；
+    最小 12 保证范围有效。A4 竖版为 164。与前端 entryPageMaxMm 一致。
+    paper=original 且未提供原书尺寸时返回 400，由 build_pdfs 按实际首页尺寸夹取。"""
+    if aux["paper"] == "original" and not (original_mm is not None and original_mm[0] > 0 and original_mm[1] > 0):
+        return ENTRY_PAGE_SIZE_CAP_MM
+    w, h = paper_size_mm(aux, original_mm)
+    return _entry_page_max_for_mm(w, h)
 
 
 # ---------------------------------------------------------------- 区域规划
@@ -510,10 +524,11 @@ def _entry_rect(aux: dict[str, Any], paper_pt: tuple[float, float], src_pt: tupl
 
 
 def _cover_entry_rect(aux: dict[str, Any], paper_pt: tuple[float, float]) -> Any:
-    """入口页（entryPlacement=cover）上的点码矩形：边长 entryPageSizeMm（normalize_aux 已按纸张夹取），纸张居中。"""
+    """入口页（entryPlacement=cover）上的点码矩形：边长按入口页实际纸张夹取，纸张居中。"""
     import pymupdf
 
-    size = aux["entryPageSizeMm"] * MM
+    max_mm = _entry_page_max_for_mm(paper_pt[0] / MM, paper_pt[1] / MM)
+    size = max(12.0, min(max_mm, float(aux["entryPageSizeMm"]))) * MM
     pw, ph = paper_pt
     x0, y0 = (pw - size) / 2, (ph - size) / 2
     return pymupdf.Rect(x0, y0, x0 + size, y0 + size)
@@ -554,11 +569,15 @@ def _draw_content(page: Any, source: Any, page_index: int, rect: Any, remove_bla
 def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[str, Any]],
                aux: dict[str, Any], with_entry_sticker: bool) -> dict[str, bytes]:
     """返回 {"content": bytes, "codes": bytes?}。integrated 只返回 content（含码点）。
-    with_entry_sticker 且 entryPlacement=cover 时，在全部内容页之前插入一张只有入口码的入口页（不编页码）。"""
+    with_entry_sticker 且 entryPlacement=cover 时，在全部内容页之前插入一张只有入口码的入口页（不编页码）。
+    paper=original 时每页按原 PDF 对应页尺寸输出（独立入口页按第 1 页尺寸），零缩放且不受 orientation 影响。"""
     import pymupdf
 
-    paper_mm = paper_size_mm(aux)
-    paper_pt = (paper_mm[0] * MM, paper_mm[1] * MM)
+    original = aux["paper"] == "original"
+    fixed_paper_pt: tuple[float, float] | None = None
+    if not original:
+        paper_mm = paper_size_mm(aux)
+        fixed_paper_pt = (paper_mm[0] * MM, paper_mm[1] * MM)
     separate = aux["printMode"] == "separate"
     cover = with_entry_sticker and aux["entryPlacement"] == "cover"
     src = pymupdf.open(stream=pdf_bytes, filetype="pdf")
@@ -567,12 +586,18 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
     ocr_pages = {p["index"]: p for p in (ocr or {}).get("pages") or []}
     try:
         if cover:
-            cp = content.new_page(width=paper_pt[0], height=paper_pt[1])
-            dp = codes.new_page(width=paper_pt[0], height=paper_pt[1]) if separate else cp
-            _draw_entry_sticker(cp, dp, _cover_entry_rect(aux, paper_pt), aux)
+            if original and len(src) > 0:
+                cover_pt = (float(src[0].rect.width), float(src[0].rect.height))
+            else:
+                cover_pt = fixed_paper_pt or (PAPERS_MM["A4"][0] * MM, PAPERS_MM["A4"][1] * MM)
+            cp = content.new_page(width=cover_pt[0], height=cover_pt[1])
+            dp = codes.new_page(width=cover_pt[0], height=cover_pt[1]) if separate else cp
+            _draw_entry_sticker(cp, dp, _cover_entry_rect(aux, cover_pt), aux)
         for i, sp in enumerate(src):
             page_no = i + 1
-            scale, ox, oy = _layout(sp, paper_pt)
+            page_pt = (float(sp.rect.width), float(sp.rect.height)) if original else fixed_paper_pt
+            assert page_pt is not None
+            scale, ox, oy = _layout(sp, page_pt)
             # OCR px → 源 pt：px * (源页宽 pt / OCR 宽 px)，缺省 /2
             op = ocr_pages.get(page_no) or {}
             k = (sp.rect.width / op["width"]) if op.get("width") else 0.5
@@ -582,11 +607,11 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
                                     ox + (b["x"] + b["width"]) * k * scale,
                                     oy + (b["y"] + b["height"]) * k * scale)
 
-            cp = content.new_page(width=paper_pt[0], height=paper_pt[1])
+            cp = content.new_page(width=page_pt[0], height=page_pt[1])
             _draw_content(cp, src, i, pymupdf.Rect(ox, oy, ox + sp.rect.width * scale, oy + sp.rect.height * scale),
                           aux["removeBlack"] == "remove")
-            dp = codes.new_page(width=paper_pt[0], height=paper_pt[1]) if separate else cp
-            page_rect = pymupdf.Rect(0, 0, paper_pt[0], paper_pt[1])
+            dp = codes.new_page(width=page_pt[0], height=page_pt[1]) if separate else cp
+            page_rect = pymupdf.Rect(0, 0, page_pt[0], page_pt[1])
             for r in sorted((r for r in regions if r["pageIndex"] == page_no), key=lambda r: r["priority"]):
                 rect = to_pt(r["box"]) & page_rect
                 if rect.is_empty:
@@ -594,11 +619,11 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
                 value = r["code"] if r.get("isEntry") else r["code"] - 25000
                 oid.draw_dots(dp, rect, value, aux)
             if with_entry_sticker and not cover and page_no == 1:
-                er = _entry_rect(aux, paper_pt, (sp.rect.width, sp.rect.height), (scale, ox, oy))
+                er = _entry_rect(aux, page_pt, (sp.rect.width, sp.rect.height), (scale, ox, oy))
                 if not er.is_empty:
                     _draw_entry_sticker(cp, dp, er, aux)
             if aux.get("bindingPageNumbers"):
-                cp.insert_textbox(pymupdf.Rect(0, paper_pt[1] - 22, paper_pt[0], paper_pt[1] - 8),
+                cp.insert_textbox(pymupdf.Rect(0, page_pt[1] - 22, page_pt[0], page_pt[1] - 8),
                                   str(page_no), fontsize=9, align=1, color=(0.3, 0.3, 0.3))
         out = {"content": content.tobytes(garbage=3, deflate=True)}
         if codes is not None:
@@ -621,7 +646,7 @@ README = """阅芽绘本点读导出包
   {cover_line}
   codes.json     区域 → 码 → 音频 对照表
 
-设置：dpi={dpi} 点大小={dot} 纸张={paper} {orient} 打印方式={mode} 层级={level}
+设置：dpi={dpi} 点大小={dot} 纸张={paper} 打印方式={mode} 层级={level}
 
 重要说明：
   * 解压 ZIP 后，将 .nob 按对应小蝌蚪型号的说明导入；不要把 ZIP、PDF 或散装 MP3 当作点读文件。
@@ -748,7 +773,8 @@ def run_export(storage: Any, project: dict[str, Any], export_id: str, export_typ
             pdf_names="\n  ".join(pdf_names[k] for k in pdfs),
             code_range=f"{codes_used[0]}–{codes_used[-1]}" if codes_used else "无",
             cover_line="cover.mp3      入口音频" if cover else "cover.mp3      静音入口（未指定入口音频，点击后只选书）",
-            dpi=aux["dpi"], dot=aux["dotSize"], paper=aux["paper"], orient=aux["orientation"],
+            dpi=aux["dpi"], dot=aux["dotSize"],
+            paper="original" if aux["paper"] == "original" else f"{aux['paper']} {aux['orientation']}",
             mode=aux["printMode"], level=aux["level"],
             extra=f"  * 入口码 {aux['entryCode']}"
                   + ("（单独一页，位于内容页之前，不计入页码）" if entry_region is None and aux["entryPlacement"] == "cover" else "")

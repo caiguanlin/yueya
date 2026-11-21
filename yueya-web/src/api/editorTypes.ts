@@ -149,7 +149,7 @@ export interface AuxCodeSettings {
   dpi: '600' | '1200'
   dotSize: '1' | '2' | '3'
   removeBlack: 'keep' | 'remove'
-  paper: 'A4' | 'A5' | 'B5' | 'custom'
+  paper: 'A4' | 'A5' | 'B5' | 'original' | 'custom'
   customPaperMm: { w: number; h: number }
   orientation: 'portrait' | 'landscape'
   lineMerge: 'off' | 'normal' | 'loose'
@@ -210,22 +210,40 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const pick = <T extends string>(v: unknown, opts: readonly T[], d: T): T =>
   opts.includes(v as T) ? (v as T) : d
 
-/** 按纸张与方向得到导出纸张尺寸 [宽, 高]（mm）。与 worker 的 paper_size_mm 一致。 */
-export function paperSizeMm(a: Pick<AuxCodeSettings, 'paper' | 'orientation' | 'customPaperMm'>): [number, number] {
+export interface PageSizeMm {
+  w: number
+  h: number
+}
+
+/** 按纸张与方向得到导出纸张尺寸 [宽, 高]（mm）。与 worker 的 paper_size_mm 一致。
+ *  paper=original 时直接返回原书尺寸（不受 orientation 影响），缺省时兜底 A4。 */
+export function paperSizeMm(
+  a: Pick<AuxCodeSettings, 'paper' | 'orientation' | 'customPaperMm'>,
+  bookPageMm?: PageSizeMm | null,
+): [number, number] {
+  if (a.paper === 'original') {
+    if (bookPageMm && bookPageMm.w > 0 && bookPageMm.h > 0) return [bookPageMm.w, bookPageMm.h]
+    return PAPER_MM.A4
+  }
   const [w, h] = a.paper === 'custom' ? [a.customPaperMm.w, a.customPaperMm.h] : PAPER_MM[a.paper]
   return a.orientation === 'landscape' ? [Math.max(w, h), Math.min(w, h)] : [Math.min(w, h), Math.max(w, h)]
 }
 
 /** 入口页点码边长上限（mm）：让贴纸外框（点码 × 1.18）落在纸张短边减两侧留白之内，再不超过 400；
- *  最小不低于 12 以保证范围有效。A4 竖版为 164（外框约 194mm，两侧各留 8mm）。 */
-export function entryPageMaxMm(a: Pick<AuxCodeSettings, 'paper' | 'orientation' | 'customPaperMm'>): number {
-  const [w, h] = paperSizeMm(a)
+ *  最小不低于 12 以保证范围有效。A4 竖版为 164（外框约 194mm，两侧各留 8mm）。
+ *  paper=original 且未知原书尺寸时返回总上限 400，待原书尺寸就绪后再按实际尺寸夹取。 */
+export function entryPageMaxMm(
+  a: Pick<AuxCodeSettings, 'paper' | 'orientation' | 'customPaperMm'>,
+  bookPageMm?: PageSizeMm | null,
+): number {
+  if (a.paper === 'original' && !(bookPageMm && bookPageMm.w > 0 && bookPageMm.h > 0)) return ENTRY_PAGE_SIZE_CAP_MM
+  const [w, h] = paperSizeMm(a, bookPageMm)
   const frameMax = Math.floor(Math.min(w, h)) - 2 * ENTRY_PAGE_MARGIN_MM
   return Math.max(12, Math.min(ENTRY_PAGE_SIZE_CAP_MM, Math.floor(frameMax / ENTRY_FRAME_RATIO)))
 }
 
 /** 按规格第 10 节归一化辅码设置（对应原版 xN）。 */
-export function normalizeAuxCode(raw: unknown): AuxCodeSettings {
+export function normalizeAuxCode(raw: unknown, bookPageMm?: PageSizeMm | null): AuxCodeSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<AuxCodeSettings> & Record<string, unknown>
   const d = AUX_CODE_DEFAULTS
   const dpi = pick(r.dpi, ['600', '1200'] as const, d.dpi)
@@ -248,7 +266,7 @@ export function normalizeAuxCode(raw: unknown): AuxCodeSettings {
     entryRect = { x: num01(p.x), y: num01(p.y), w: 0, h: 0 }
   }
   const paperMm = (r.customPaperMm ?? d.customPaperMm) as { w: number; h: number }
-  const paper = pick(r.paper, ['A4', 'A5', 'B5', 'custom'] as const, d.paper)
+  const paper = pick(r.paper, ['A4', 'A5', 'B5', 'original', 'custom'] as const, d.paper)
   const customPaperMm = { w: clamp(num(paperMm.w, 210), 30, 600), h: clamp(num(paperMm.h, 297), 30, 600) }
   const orientation = pick(r.orientation, ['portrait', 'landscape'] as const, d.orientation)
   return {
@@ -272,7 +290,7 @@ export function normalizeAuxCode(raw: unknown): AuxCodeSettings {
     entryCorner: pick(r.entryCorner, ['tl', 'tr', 'bl', 'br'] as const, d.entryCorner),
     entrySizeMm: clamp(num(r.entrySizeMm, d.entrySizeMm), 12, 40),
     // 入口页点码随纸张夹取：换小纸张后自动缩到能放下
-    entryPageSizeMm: clamp(num(r.entryPageSizeMm, d.entryPageSizeMm), 12, entryPageMaxMm({ paper, orientation, customPaperMm })),
+    entryPageSizeMm: clamp(num(r.entryPageSizeMm, d.entryPageSizeMm), 12, entryPageMaxMm({ paper, orientation, customPaperMm }, bookPageMm)),
     entryStyle: pick(rawStyle, ['flag', 'ticket', 'focus', 'dotted', 'plain'] as const, d.entryStyle),
     entryBoxKey: typeof r.entryBoxKey === 'string' ? r.entryBoxKey : null,
     bindingPageNumbers: typeof r.bindingPageNumbers === 'boolean' ? r.bindingPageNumbers : d.bindingPageNumbers,

@@ -72,13 +72,15 @@ export async function loadEditorData(id: string): Promise<EditorData> {
     read<unknown>(FILES.aux),
   ])
   const ocr = reviewed && Array.isArray(reviewed.sentences) ? reviewed : raw
+  const p0 = ocr?.pages?.[0]
+  const ocrPageMm = p0?.width && p0?.height ? { w: (p0.width * 25.4) / 144, h: (p0.height * 25.4) / 144 } : null
   return {
     ocr,
     alignment: alignment && Array.isArray(alignment.alignments) ? alignment : emptyAlignment(ocr?.sentenceCount ?? 0),
     mapping: mapping && Array.isArray(mapping.entries) ? mapping : null,
     customCodes: { regions: Array.isArray(customCodes?.regions) ? customCodes.regions : [] },
     customAudio: { version: 1, entries: customAudio?.entries && typeof customAudio.entries === 'object' ? customAudio.entries : {} },
-    aux: normalizeAuxCode(aux),
+    aux: normalizeAuxCode(aux, ocrPageMm),
   }
 }
 

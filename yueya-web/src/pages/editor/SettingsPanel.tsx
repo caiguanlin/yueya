@@ -133,7 +133,7 @@ function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, bookPageMm, showCodes, onShowCodes, onRenumber }: Props) {
   const [collapsed, setCollapsed] = useState(false)
   const [open, setOpen] = useState('page')
-  const set = (patch: Partial<AuxCodeSettings>) => onChange(normalizeAuxCode({ ...aux, ...patch }))
+  const set = (patch: Partial<AuxCodeSettings>) => onChange(normalizeAuxCode({ ...aux, ...patch }, bookPageMm))
 
   if (collapsed)
     return (
@@ -147,7 +147,7 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
   const entryMax = aux.dotSize === '3' ? 56310 : 56494
   const contentMax = aux.dpi === '600' ? 26000 : 25310
   const coverPage = aux.entryPlacement === 'cover'
-  const entryPageMax = entryPageMaxMm(aux)
+  const entryPageMax = entryPageMaxMm(aux, bookPageMm)
   const standardPaper =
     bookPageMm &&
     STANDARD_PAPER_MM.find(
@@ -167,8 +167,13 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
       </div>
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pb-3">
         <Section id="page" title="页面设置" icon={<LayoutGrid size={14} className="text-emerald-600" />} open={open} onOpen={setOpen}>
-          <Row label="纸张">
-            <Seg value={aux.paper} onChange={(paper) => set({ paper })} options={[['A4', 'A4'], ['A5', 'A5'], ['B5', 'B5'], ['custom', '自定义']]} />
+          <Row label="纸张" help={aux.paper === 'original' ? '按原 PDF 每页实际尺寸与方向输出' : undefined}>
+            <Seg
+              cols={3}
+              value={aux.paper}
+              onChange={(paper) => set({ paper })}
+              options={[['A4', 'A4'], ['A5', 'A5'], ['B5', 'B5'], ['original', '原版'], ['custom', '自定义']]}
+            />
           </Row>
           {aux.paper === 'custom' && (
             <div className="flex items-center gap-1 text-xs text-slate-500">
@@ -178,12 +183,14 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
               mm
             </div>
           )}
-          <Row label="方向">
-            <Seg value={aux.orientation} onChange={(orientation) => set({ orientation })} options={[['portrait', '竖版'], ['landscape', '横版']]} />
-          </Row>
+          {aux.paper !== 'original' && (
+            <Row label="方向">
+              <Seg value={aux.orientation} onChange={(orientation) => set({ orientation })} options={[['portrait', '竖版'], ['landscape', '横版']]} />
+            </Row>
+          )}
           {bookPageMm && (
             <div className="rounded-lg border border-[#e8e4dc] bg-white px-3 py-2 text-[11px] text-slate-500">
-              原书页面：<b className="text-slate-700">{bookPageMm.w}×{bookPageMm.h}mm</b>
+              原书页面：<b className="text-slate-700">{Math.round(bookPageMm.w)}×{Math.round(bookPageMm.h)}mm</b>
               {standardPaper ? '' : '（非标准尺寸）'}
             </div>
           )}
@@ -240,7 +247,7 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
           </Row>
           {coverPage ? (
             <Row label={`尺寸（12–${entryPageMax}mm）`} help="也可在画布的入口页上拖四角调整">
-              <NumField value={aux.entryPageSizeMm} min={12} max={entryPageMax} onCommit={(entryPageSizeMm) => set({ entryPageSizeMm })} />
+              <NumField value={Math.min(entryPageMax, aux.entryPageSizeMm)} min={12} max={entryPageMax} onCommit={(entryPageSizeMm) => set({ entryPageSizeMm })} />
             </Row>
           ) : (
             <Row label="尺寸（12–40mm）">
@@ -320,7 +327,7 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
       </div>
       <div className="border-t border-[#e8e4dc] p-3">
         <button
-          onClick={() => onChange(normalizeAuxCode({ ...AUX_CODE_DEFAULTS, enabled: aux.enabled, entryBoxKey: aux.entryBoxKey, entryRect: aux.entryRect }))}
+          onClick={() => onChange(normalizeAuxCode({ ...AUX_CODE_DEFAULTS, enabled: aux.enabled, entryBoxKey: aux.entryBoxKey, entryRect: aux.entryRect }, bookPageMm))}
           className="flex w-full items-center justify-center gap-1 rounded-md py-1.5 text-xs font-bold text-slate-500 hover:bg-[#f0ede6]"
         >
           <RotateCcw size={13} /> 恢复默认
