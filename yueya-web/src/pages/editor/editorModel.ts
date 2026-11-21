@@ -396,7 +396,23 @@ export function customCrop(e: { start?: unknown; end?: unknown } | undefined): S
   return cleanSegments([{ start: e.start, end: e.end }])
 }
 
-const padBox = (b: Box, pad: number): Box => ({ x: b.x - pad, y: b.y - pad, width: b.width + 2 * pad, height: b.height + 2 * pad })
+/** 按 boxPadding 四周外扩，但每条边最多扩到原页边界 [0, pw] × [0, ph]，与 worker 的 _pad_in_page 一致。 */
+function padBoxInPage(b: Box, pad: number, pageSize?: { width?: number; height?: number }): Box {
+  if (pad <= 0) return { ...b }
+  const x0 = b.x
+  const y0 = b.y
+  const x1 = x0 + b.width
+  const y1 = y0 + b.height
+  const nx0 = x0 >= 0 ? Math.max(0, x0 - pad) : x0 - pad
+  const ny0 = y0 >= 0 ? Math.max(0, y0 - pad) : y0 - pad
+  let nx1 = x1 + pad
+  let ny1 = y1 + pad
+  const pw = pageSize?.width ?? 0
+  const ph = pageSize?.height ?? 0
+  if (pw > 0 && x1 <= pw) nx1 = Math.min(pw, nx1)
+  if (ph > 0 && y1 <= ph) ny1 = Math.min(ph, ny1)
+  return { x: nx0, y: ny0, width: nx1 - nx0, height: ny1 - ny0 }
+}
 
 function unionBox(bs: Box[]): Box {
   const x0 = Math.min(...bs.map((b) => b.x))
@@ -448,10 +464,20 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
   const overrides = al.boxOverrides ?? {}
   const customEntries = d.customAudio.entries ?? {}
   const pad = Number(aux.boxPadding) || 0
+  const pageSizes = new Map((d.ocr?.pages ?? []).map((p) => [p.index, p]))
   const regions: CodeRegion[] = []
   const noAudio = new Set<string>()
 
-  const add = (key: string, page: number, box: Box | null | undefined, audio: PlanAudio | null, members: string[], priority = 1, custom = false) => {
+  const add = (
+    key: string,
+    page: number,
+    box: Box | null | undefined,
+    audio: PlanAudio | null,
+    members: string[],
+    priority = 1,
+    custom = false,
+    applyPad?: boolean,
+  ) => {
     if (excluded.has(key) || !box || !page) return false
     box = overrides[key] || box
     if (customEntries[key]?.fileName) audio = { sourceFile: customEntries[key].fileName, segments: customCrop(customEntries[key]) }
@@ -465,7 +491,9 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
       return false
     }
     const rep = Math.max(1, Math.min(9, Math.trunc(Number(repeats[key] ?? 1) || 1)))
-    regions.push({ boxKey: key, pageIndex: page, box: custom ? box : padBox(box, pad), rawBox: box, audio, repeat: rep, priority, custom, memberKeys: members })
+    const shouldPad = applyPad ?? !custom
+    const padded = shouldPad ? padBoxInPage(box, pad, pageSizes.get(page)) : { ...box }
+    regions.push({ boxKey: key, pageIndex: page, box: padded, rawBox: box, audio, repeat: rep, priority, custom, memberKeys: members })
     return true
   }
 
@@ -507,19 +535,19 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
         const segs = cleanSegments(ps.flatMap(segOf))
         const box = { x: 0, y: 0, width: p.width || 0, height: p.height || 0 }
         const members = ps.filter((s) => s.box).map((s) => sentenceKey(s.pageIndex, s.sentenceIndex))
-        if (add(`p${p.index}:page`, p.index, box, { segments: segs }, members)) regions[regions.length - 1].box = box // 整页不外扩
+        add(`p${p.index}:page`, p.index, box, { segments: segs }, members, 1, false, false)
       }
     }
   } else {
-    const pages = new Map((d.ocr?.pages ?? []).map((p) => [p.index, p]))
     for (const e of d.mapping?.entries ?? []) {
       const page = e.pageIndex
       if (!page) continue
       let box: Box | null = e.box
-      const pg = pages.get(page)
+      const pg = pageSizes.get(page)
       if (!box && pg) box = { x: 0, y: 0, width: pg.width || 0, height: pg.height || 0 }
       const key = mode === 'tts' && e.sentenceIndex != null ? sentenceKey(page, e.sentenceIndex) : multiKey(e.fileName)
-      add(key, page, box, { sourceFile: e.fileName, segments: [] }, [key])
+      // multi 模式的框是手工放置/拉大的区域（或整页），不额外外扩；tts 仍是 OCR 句框，按 boxPadding 外扩
+      add(key, page, box, { sourceFile: e.fileName, segments: [] }, [key], 1, false, mode === 'tts')
     }
   }
 

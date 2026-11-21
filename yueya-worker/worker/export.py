@@ -169,6 +169,24 @@ def _pad(box: dict[str, float], pad: float) -> dict[str, float]:
             "height": box["height"] + 2 * pad}
 
 
+def _pad_in_page(box: dict[str, float], pad: float, page_size: tuple[float, float] | None) -> dict[str, float]:
+    """按 boxPadding 四周外扩，但每条边最多扩到原页边界 [0, pw] × [0, ph]，不超出原图片范围。"""
+    if pad <= 0:
+        return dict(box)
+    x0, y0 = box["x"], box["y"]
+    x1, y1 = x0 + box["width"], y0 + box["height"]
+    nx0 = max(0.0, x0 - pad) if x0 >= 0 else x0 - pad
+    ny0 = max(0.0, y0 - pad) if y0 >= 0 else y0 - pad
+    nx1, ny1 = x1 + pad, y1 + pad
+    if page_size:
+        pw, ph = page_size
+        if pw > 0 and x1 <= pw:
+            nx1 = min(pw, nx1)
+        if ph > 0 and y1 <= ph:
+            ny1 = min(ph, ny1)
+    return {"x": nx0, "y": ny0, "width": nx1 - nx0, "height": ny1 - ny0}
+
+
 def _union(boxes: list[dict[str, float]]) -> dict[str, float]:
     x0 = min(b["x"] for b in boxes)
     y0 = min(b["y"] for b in boxes)
@@ -213,10 +231,15 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
     overrides = alignment.get("boxOverrides") or {}
     custom_entries = (custom_audio or {}).get("entries") or {}
     pad = float(aux["boxPadding"])
+    page_sizes = {
+        int(p["index"]): (float(p.get("width") or 0), float(p.get("height") or 0))
+        for p in (ocr or {}).get("pages") or []
+        if p.get("index") is not None
+    }
     regions: list[dict[str, Any]] = []
 
     def add(key: str, page: int, box: dict[str, float] | None, audio: dict[str, Any] | None,
-            priority: int = 1, custom: bool = False) -> None:
+            priority: int = 1, custom: bool = False, apply_pad: bool | None = None) -> None:
         if key in excluded or not box or not page:
             return
         box = overrides.get(key) or box
@@ -228,7 +251,10 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
         if not audio or not (audio.get("sourceFile") or audio.get("sourceFiles") or audio.get("segments")):
             return
         rep = max(1, min(9, int(repeats.get(key, 1) or 1)))
-        regions.append({"boxKey": key, "pageIndex": int(page), "box": _pad(box, pad) if not custom else box,
+        should_pad = (not custom) if apply_pad is None else apply_pad
+        page_idx = int(page)
+        padded = _pad_in_page(box, pad, page_sizes.get(page_idx)) if should_pad else dict(box)
+        regions.append({"boxKey": key, "pageIndex": page_idx, "box": padded,
                         "rawBox": dict(box), "audio": audio, "repeat": rep, "priority": priority, "custom": custom})
 
     sentences = (ocr or {}).get("sentences") or []
@@ -269,10 +295,7 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
                 ps = [s for s in kept if s["pageIndex"] == p["index"]]
                 segs = _clean_segments([x for s in ps for x in seg_of(s)])
                 box = {"x": 0, "y": 0, "width": p.get("width") or 0, "height": p.get("height") or 0}
-                regions_before = len(regions)
-                add(f"p{p['index']}:page", p["index"], box, {"segments": segs})
-                if len(regions) > regions_before:
-                    regions[-1]["box"] = box  # 整页不加 padding
+                add(f"p{p['index']}:page", p["index"], box, {"segments": segs}, apply_pad=False)
     else:
         pages = {p["index"]: p for p in (ocr or {}).get("pages") or []}
         for e in (mapping or {}).get("entries") or []:
@@ -284,7 +307,8 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
                 box = {"x": 0, "y": 0, "width": pages[page].get("width") or 0, "height": pages[page].get("height") or 0}
             key = f"p{page}:s{e['sentenceIndex']}" if mode == "tts" and e.get("sentenceIndex") is not None \
                 else f"multi:{e['fileName']}"
-            add(key, page, box, {"sourceFile": e["fileName"], "segments": []})
+            # multi 模式的框是手工放置/拉大的区域（或整页），不额外外扩；tts 仍是 OCR 句框，按 boxPadding 外扩
+            add(key, page, box, {"sourceFile": e["fileName"], "segments": []}, apply_pad=(mode == "tts"))
 
     for r in (custom_codes or {}).get("regions") or []:
         page = r.get("pageIndex") or r.get("page")
@@ -598,22 +622,24 @@ def build_pdfs(pdf_bytes: bytes, ocr: dict[str, Any] | None, regions: list[dict[
             page_pt = (float(sp.rect.width), float(sp.rect.height)) if original else fixed_paper_pt
             assert page_pt is not None
             scale, ox, oy = _layout(sp, page_pt)
-            # OCR px → 源 pt：px * (源页宽 pt / OCR 宽 px)，缺省 /2
+            # OCR px → 源 pt：分轴换算 px * (源页宽/高 pt / OCR 宽/高 px)，缺省 /2
             op = ocr_pages.get(page_no) or {}
-            k = (sp.rect.width / op["width"]) if op.get("width") else 0.5
+            kx = (sp.rect.width / op["width"]) if op.get("width") else 0.5
+            ky = (sp.rect.height / op["height"]) if op.get("height") else kx
 
-            def to_pt(b: dict[str, float], k=k, scale=scale, ox=ox, oy=oy) -> Any:
-                return pymupdf.Rect(ox + b["x"] * k * scale, oy + b["y"] * k * scale,
-                                    ox + (b["x"] + b["width"]) * k * scale,
-                                    oy + (b["y"] + b["height"]) * k * scale)
+            def to_pt(b: dict[str, float], kx=kx, ky=ky, scale=scale, ox=ox, oy=oy) -> Any:
+                return pymupdf.Rect(ox + b["x"] * kx * scale, oy + b["y"] * ky * scale,
+                                    ox + (b["x"] + b["width"]) * kx * scale,
+                                    oy + (b["y"] + b["height"]) * ky * scale)
 
             cp = content.new_page(width=page_pt[0], height=page_pt[1])
-            _draw_content(cp, src, i, pymupdf.Rect(ox, oy, ox + sp.rect.width * scale, oy + sp.rect.height * scale),
-                          aux["removeBlack"] == "remove")
+            src_rect = pymupdf.Rect(ox, oy, ox + sp.rect.width * scale, oy + sp.rect.height * scale)
+            _draw_content(cp, src, i, src_rect, aux["removeBlack"] == "remove")
             dp = codes.new_page(width=page_pt[0], height=page_pt[1]) if separate else cp
-            page_rect = pymupdf.Rect(0, 0, page_pt[0], page_pt[1])
+            # 内容码点严格裁剪在源页内容区域（src_rect）内，不溢到目标纸张的白边
+            content_rect = src_rect & pymupdf.Rect(0, 0, page_pt[0], page_pt[1])
             for r in sorted((r for r in regions if r["pageIndex"] == page_no), key=lambda r: r["priority"]):
-                rect = to_pt(r["box"]) & page_rect
+                rect = to_pt(r["box"]) & content_rect
                 if rect.is_empty:
                     continue
                 value = r["code"] if r.get("isEntry") else r["code"] - 25000

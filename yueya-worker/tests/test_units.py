@@ -224,31 +224,106 @@ def test_padding_overlap_avoidance():
     def plan(boxes):
         return export.plan_regions({"audioMode": "single"}, _boxed_book(boxes), al, None, None, None, aux)
 
-    # 水平相邻、原框间隙 10 < 2×12：相对两边各缩到间隙中点 x=105，其余三边仍外扩 12
+    # 页内水平相邻、原框间隙 10 < 2×12：相对两边各缩到间隙中点 x=125，其余三边仍外扩 12
+    a, b = plan([_bx(20, 20, 100, 20), _bx(130, 20, 100, 20)])
+    assert a["box"] == {"x": 8, "y": 8, "width": 117, "height": 44}
+    assert b["box"] == {"x": 125, "y": 8, "width": 117, "height": 44}
+    assert a["rawBox"] == _bx(20, 20, 100, 20) and export.find_overlaps([a, b]) == []
+    # 贴页边（x=0, y=0）时不外扩出原页：左/上边夹在 0，相对两边仍缩到中点 x=105
     a, b = plan([_bx(0, 0, 100, 20), _bx(110, 0, 100, 20)])
-    assert a["box"] == {"x": -12, "y": -12, "width": 117, "height": 44}
-    assert b["box"] == {"x": 105, "y": -12, "width": 117, "height": 44}
-    assert a["rawBox"] == _bx(0, 0, 100, 20) and export.find_overlaps([a, b]) == []
-    # 上下相邻同理：中点 y=25
-    a, b = plan([_bx(0, 0, 100, 20), _bx(0, 30, 100, 20)])
-    assert a["box"]["y"] + a["box"]["height"] == 25 and b["box"]["y"] == 25
+    assert a["box"] == {"x": 0, "y": 0, "width": 105, "height": 32}
+    assert b["box"] == {"x": 105, "y": 0, "width": 117, "height": 32}
+    # 上下相邻同理：中点 y=45
+    a, b = plan([_bx(20, 20, 100, 20), _bx(20, 50, 100, 20)])
+    assert a["box"]["y"] + a["box"]["height"] == 45 and b["box"]["y"] == 45
     # 对角相邻（横向间隙 10、纵向间隙 4）：只在间隙大的横向收缩，纵向外扩照旧
-    a, b = plan([_bx(0, 0, 100, 20), _bx(110, 24, 100, 20)])
-    assert a["box"]["x"] + a["box"]["width"] == 105 and b["box"]["x"] == 105
-    assert a["box"]["y"] == -12 and b["box"]["y"] == 12
+    a, b = plan([_bx(20, 20, 100, 20), _bx(130, 44, 100, 20)])
+    assert a["box"]["x"] + a["box"]["width"] == 125 and b["box"]["x"] == 125
+    assert a["box"]["y"] == 8 and b["box"]["y"] == 32
     # 间隙够大（30 > 24）不动
-    a, b = plan([_bx(0, 0, 100, 20), _bx(130, 0, 100, 20)])
-    assert a["box"]["width"] == 124 and b["box"]["x"] == 118
+    a, b = plan([_bx(20, 20, 100, 20), _bx(150, 20, 100, 20)])
+    assert a["box"]["width"] == 124 and b["box"]["x"] == 138
     # 原框只压着 1 像素（不超过 MIN_OVERLAP_PX）仍视为挨着，缩到中点后互不相交
-    a, b = plan([_bx(0, 0, 100, 20), _bx(99, 0, 100, 20)])
-    assert a["box"]["x"] + a["box"]["width"] == 99.5 and b["box"]["x"] == 99.5
+    a, b = plan([_bx(20, 20, 100, 20), _bx(119, 20, 100, 20)])
+    assert a["box"]["x"] + a["box"]["width"] == 119.5 and b["box"]["x"] == 119.5
     assert export.find_overlaps([a, b]) == []
     # 自定义区域不外扩：自己的框不动，只有句框那一侧的外扩被收掉
-    custom = {"regions": [{"id": "c1", "pageIndex": 1, "x": 110, "y": 0, "width": 50, "height": 20, "shape": "rect"}]}
+    custom = {"regions": [{"id": "c1", "pageIndex": 1, "x": 130, "y": 20, "width": 50, "height": 20, "shape": "rect"}]}
     al_c = {**al, "manualRanges": {"custom:c1": {"start": 0, "end": 1}}}
-    s, c = export.plan_regions({"audioMode": "single"}, _boxed_book([_bx(0, 0, 100, 20)]), al_c, None, custom, None, aux)
-    assert c["box"] == {"x": 110.0, "y": 0.0, "width": 50.0, "height": 20.0}
-    assert s["box"]["x"] + s["box"]["width"] == 105
+    s, c = export.plan_regions({"audioMode": "single"}, _boxed_book([_bx(20, 20, 100, 20)]), al_c, None, custom, None, aux)
+    assert c["box"] == {"x": 130.0, "y": 20.0, "width": 50.0, "height": 20.0}
+    assert s["box"]["x"] + s["box"]["width"] == 125
+
+
+def test_padding_clamped_to_page_and_skipped_for_multi():
+    # 手动把识别框拉满整页：即使 boxPadding=12（甚至 60），外扩也严格限制在原页 [0, 1000] × [0, 1000] 内
+    book = _boxed_book([_bx(100, 100, 200, 40)])
+    al = {"alignments": [{"sentenceIndex": 0, "start": 0, "end": 1}],
+          "boxOverrides": {"p1:s0": _bx(0, 0, 1000, 1000)}}
+    aux = export.normalize_aux({"level": "sentence", "boxPadding": 60})
+    r = export.plan_regions({"audioMode": "single"}, book, al, None, None, None, aux)[0]
+    assert r["box"] == {"x": 0, "y": 0, "width": 1000, "height": 1000}
+
+    # 贴近右下页边：只在页内侧外扩，右/下边不超过 1000
+    al_br = {"alignments": [{"sentenceIndex": 0, "start": 0, "end": 1}],
+             "boxOverrides": {"p1:s0": _bx(900, 950, 100, 50)}}
+    aux12 = export.normalize_aux({"level": "sentence", "boxPadding": 12})
+    r = export.plan_regions({"audioMode": "single"}, book, al_br, None, None, None, aux12)[0]
+    assert r["box"] == {"x": 888, "y": 938, "width": 112, "height": 62}
+
+    # multi 模式框都是手工拖放/拉大的，不额外加 boxPadding
+    mapping = {"entries": [{"fileName": "a.mp3", "pageIndex": 1, "box": _bx(50, 60, 200, 150)}]}
+    r = export.plan_regions({"audioMode": "multi"}, book, {}, mapping, None, None, aux12)[0]
+    assert r["box"] == _bx(50, 60, 200, 150)
+
+    # tts 模式仍是 OCR 文字框，按 boxPadding 外扩并钳制在原页内
+    tts_mapping = {"entries": [{"fileName": "tts-0001.wav", "pageIndex": 1, "sentenceIndex": 0, "box": _bx(0, 50, 100, 20)}]}
+    r = export.plan_regions({"audioMode": "tts"}, book, {}, tts_mapping, None, None, aux12)[0]
+    assert r["box"] == {"x": 0, "y": 38, "width": 112, "height": 44}
+
+
+def test_build_pdfs_clips_dots_to_source_content_rect():
+    """方形源图排到 A5（上下留白）和 A4（四边留白）时，码点必须严格裁在原图范围内，绝不溢到纸张白边。"""
+    import pymupdf
+
+    side_pt = 150 * export.MM  # 150×150mm 方形绘本页
+    src = pymupdf.open()
+    src.new_page(width=side_pt, height=side_pt).draw_rect(pymupdf.Rect(0, 0, side_pt, side_pt), color=(0, 0, 1))
+    pdf_bytes = src.tobytes()
+    src.close()
+
+    ocr_w, ocr_h = int(round(side_pt * 2)), int(round(side_pt * 2))
+    ocr_data = {"pages": [{"index": 1, "width": ocr_w, "height": ocr_h}]}
+    # 故意传入四周各超界 24px 的区域，验证 build_pdfs 自身也会严格裁到 src_rect
+    oversized_region = [{"pageIndex": 1, "priority": 1, "code": 25001,
+                         "box": {"x": -24, "y": -24, "width": ocr_w + 48, "height": ocr_h + 48}}]
+
+    for paper in ("A5", "A4"):
+        aux = export.normalize_aux({"paper": paper, "orientation": "portrait", "printMode": "separate"})
+        out = export.build_pdfs(pdf_bytes, ocr_data, oversized_region, aux, with_entry_sticker=False)
+        codes_doc = pymupdf.open(stream=out["codes"], filetype="pdf")
+        try:
+            page = codes_doc[0]
+            pw, ph = page.rect.width, page.rect.height
+            scale = min(1.0, pw / side_pt, ph / side_pt)
+            ox, oy = (pw - side_pt * scale) / 2, (ph - side_pt * scale) / 2
+            expected = pymupdf.Rect(ox, oy, ox + side_pt * scale, oy + side_pt * scale)
+            imgs = page.get_images()
+            assert imgs
+            rects = [page.get_image_rects(img[0])[0] for img in imgs]
+            union = pymupdf.Rect()
+            for r in rects:
+                assert r.x0 >= expected.x0 - 0.1
+                assert r.y0 >= expected.y0 - 0.1
+                assert r.x1 <= expected.x1 + 0.1
+                assert r.y1 <= expected.y1 + 0.1
+                union |= r
+            assert abs(union.x0 - expected.x0) < 0.5
+            assert abs(union.y0 - expected.y0) < 0.5
+            assert abs(union.x1 - expected.x1) < 0.5
+            assert abs(union.y1 - expected.y1) < 0.5
+        finally:
+            codes_doc.close()
 
 
 def test_real_overlap_reported_and_blocks_export():

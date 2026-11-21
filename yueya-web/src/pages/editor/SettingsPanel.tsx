@@ -316,13 +316,15 @@ export default function SettingsPanel({ aux, audioMode, onChange, tool, onTool, 
           <Row label="文字行合并">
             <Seg value={aux.lineMerge} onChange={(lineMerge) => set({ lineMerge })} options={[['off', '关闭'], ['normal', '标准'], ['loose', '宽松']]} />
           </Row>
-          <Row label="点读面积">
-            <select value={aux.boxPadding} onChange={(e) => set({ boxPadding: e.target.value })} className="w-full rounded-lg border border-[#e8e4dc] bg-white px-2 py-1.5 text-sm">
-              {BOX_PADDING_OPTIONS.map((k) => (
-                <option key={k} value={k}>{PADDING_MM[k]} mm</option>
-              ))}
-            </select>
-          </Row>
+          {audioMode !== 'multi' && (
+            <Row label="点读面积" help="文字框四周向外扩展的距离（不超出原页；设为 0 mm 则严格按框范围铺码）">
+              <select value={aux.boxPadding} onChange={(e) => set({ boxPadding: e.target.value })} className="w-full rounded-lg border border-[#e8e4dc] bg-white px-2 py-1.5 text-sm">
+                {BOX_PADDING_OPTIONS.map((k) => (
+                  <option key={k} value={k}>{PADDING_MM[k]} mm</option>
+                ))}
+              </select>
+            </Row>
+          )}
         </Section>
       </div>
       <div className="border-t border-[#e8e4dc] p-3">

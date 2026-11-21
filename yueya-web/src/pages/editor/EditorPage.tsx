@@ -331,6 +331,11 @@ export default function EditorPage() {
     for (const b of boxes) m.set(b.pageIndex, [...(m.get(b.pageIndex) ?? []), b])
     return m
   }, [boxes])
+  const customShapes = useMemo(() => {
+    const m = new Map<string, 'rect' | 'ellipse'>()
+    for (const r of data?.customCodes.regions ?? []) m.set(`custom:${r.id}`, r.shape === 'ellipse' ? 'ellipse' : 'rect')
+    return m
+  }, [data?.customCodes.regions])
   const sel = boxes.find((b) => b.key === selKey) ?? null
   // 与 worker 导出相同的区域规划与码值分配，供点阵预览和「显示码值」使用
   const plan = useMemo(() => (data ? planCodes(mode, data) : null), [data, mode])
@@ -1180,7 +1185,21 @@ export default function EditorPage() {
                         displayWidth={displayWidth}
                         onPointerDown={onPageDown(page, ratio)}
                       >
-                        {data.aux.enabled && pageRegion && <div className="pointer-events-none absolute inset-0" style={dotPreviewBg(OCR_PX_PER_MM * ratio)} />}
+                        {/* 实际导出铺码范围的点阵预览（按 plan.regions 的 r.box 绘制，与导出 PDF 严格一致） */}
+                        {data.aux.enabled &&
+                          (plan?.regions ?? [])
+                            .filter((r) => r.pageIndex === page)
+                            .map((r) => {
+                              const isPage = r.boxKey.endsWith(':page')
+                              const ellipse = r.custom && customShapes.get(r.boxKey) === 'ellipse'
+                              return (
+                                <div
+                                  key={`dots:${r.boxKey}`}
+                                  className={`pointer-events-none absolute ${isPage ? 'inset-0' : ''} ${ellipse ? 'rounded-full' : ''}`}
+                                  style={isPage ? dotPreviewBg(OCR_PX_PER_MM * ratio) : { ...boxStyle(r.box, ratio), ...dotPreviewBg(OCR_PX_PER_MM * ratio) }}
+                                />
+                              )
+                            })}
                         {showCodes && pageRegion && (
                           <div className="pointer-events-none absolute top-1 left-1 z-20 rounded bg-slate-800/85 px-1 text-[10px] leading-4 text-white">
                             整页 {pageRegion.code}
@@ -1266,7 +1285,7 @@ export default function EditorPage() {
                                 onDragEnter={() => setDragOverKey(b.key)}
                                 onDragLeave={() => setDragOverKey((k) => (k === b.key ? null : k))}
                                 className={`absolute border ${color} ${b.shape === 'ellipse' ? 'rounded-full' : 'rounded-sm'} ${active ? 'z-10 !border-rose-600 shadow-[0_0_0_1px_rgba(225,29,72,.6)]' : ''} ${dragOverKey === b.key ? 'ring-2 ring-indigo-400' : ''} cursor-move`}
-                                style={{ ...boxStyle(b.box, ratio), ...(data.aux.enabled && boxRegion ? dotPreviewBg(OCR_PX_PER_MM * ratio) : null) }}
+                                style={boxStyle(b.box, ratio)}
                               >
                                 {(entry || data.alignment.repeatCounts?.[b.key] || data.customAudio.entries[b.key] || code != null || silent) && (
                                   // z-20：框重叠时标签落在相邻框内，抬高层级避免被后绘制的框盖住
