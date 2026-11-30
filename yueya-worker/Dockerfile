@@ -23,7 +23,6 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_INDEX_URL=${PIP_INDEX_URL} \
-    HOME=/tmp \
     TMPDIR=/tmp \
     KITTEN_MODEL_DIR=/models/kitten-tts-micro \
     WHISPER_MODEL=/models/faster-whisper-base \
@@ -46,6 +45,7 @@ COPY tools/__init__.py tools/fetch_models.py tools/check_models.py tools/contain
 COPY docker/entrypoint.sh ./docker/entrypoint.sh
 RUN sed -i 's/\r$//' ./docker/entrypoint.sh && chmod 0755 ./docker/entrypoint.sh
 COPY --from=models /models/ /models/
+ENV HOME=/tmp
 USER 10001:10001
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
 CMD ["python", "-m", "worker.main"]
