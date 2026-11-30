@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,9 @@ class OssStorage(Storage):
         import oss2
 
         headers = {"Content-Type": content_type} if content_type else None
-        oss2.resumable_upload(self.bucket, self.key(name), str(path), headers=headers)
+        # 非 root 容器中 HOME 可能为 /（不可写），显式将断点续传目录放到可写临时目录
+        store = oss2.ResumableStore(root=tempfile.gettempdir())
+        oss2.resumable_upload(self.bucket, self.key(name), str(path), store=store, headers=headers)
         return self.key(name)
 
     def exists(self, name: str) -> bool:

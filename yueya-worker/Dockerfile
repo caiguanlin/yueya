@@ -23,6 +23,7 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_INDEX_URL=${PIP_INDEX_URL} \
+    HOME=/tmp \
     TMPDIR=/tmp \
     KITTEN_MODEL_DIR=/models/kitten-tts-micro \
     WHISPER_MODEL=/models/faster-whisper-base \
