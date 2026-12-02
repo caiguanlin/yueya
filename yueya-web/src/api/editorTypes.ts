@@ -119,6 +119,8 @@ export interface CustomRegion {
   shape: RegionShape
   /** 绑定的多音频文件（multi:<fileName>） */
   audioFileName?: string
+  /** 复制来源或自定义的展示文本/名称 */
+  label?: string
   createdAt?: string
 }
 

@@ -4,7 +4,7 @@
 // 与最右的「音频」（音频库，上传额外音源单独识别，契约 docs/team-contract.md 第 5 节）；点词/拖词改区间或跨音源改绑，随「保存」写入。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { ArrowLeft, FileText, Loader2, Music, Save, Share2, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowLeft, ClipboardPaste, Copy, FileText, Loader2, Music, Save, Share2, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { projectApi, storageApi, uploadToOss } from '../../api/books'
 import { audioLibraryApi, bookActionApi, projectFilesApi } from '../../api/projectFiles'
 import type { BookProject } from '../../api/types'
@@ -22,15 +22,19 @@ import {
   buildBoxes,
   clampBox,
   clearCodeOffsets,
+  computePasteBox,
+  copyBoxToClipboard,
   customCrop,
   describeOverlaps,
   effectiveRange,
   loadEditorData,
   newRegion,
+  pasteBoxFromClipboard,
   planCodes,
   removeKeyArtifacts,
   resizeBox,
   saveAll,
+  type BoxClipboard,
   type EditorBox,
   type EditorData,
   type Handle,
@@ -183,6 +187,15 @@ export default function EditorPage() {
   const [drag, setDrag] = useState<Drag | null>(null)
   /** 复制的区间；src 为音源文件名（共享音轨为空串），只能粘贴到同一音源 */
   const [clip, setClip] = useState<{ start: number; end: number; src: string } | null>(null)
+  /** 铺码框剪贴板 */
+  const [boxClip, setBoxClip] = useState<BoxClipboard | null>(null)
+  /** 当前活跃页码（1 起始），用于无选中框时决定 Ctrl+V 粘贴目标页 */
+  const [activePage, setActivePage] = useState(1)
+  /** 最近一次粘贴的框，方便连续按 Ctrl+V 顺次错开 */
+  const [lastPasted, setLastPasted] = useState<{ pageIndex: number; box: Box } | null>(null)
+  /** 画布右键菜单 */
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; page: number; anchor: { x: number; y: number }; box?: EditorBox } | null>(null)
+  const noticeTimer = useRef<number | null>(null)
   const [urls, setUrls] = useState<Record<string, string | null>>({})
   const [sharedUrl, setSharedUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -272,6 +285,15 @@ export default function EditorPage() {
     setDirty(true)
   }, [])
 
+  const flashNotice = useCallback((msg: string, ms = 2000) => {
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+    setNotice(msg)
+    noticeTimer.current = window.setTimeout(() => {
+      setNotice((cur) => (cur === msg ? null : cur))
+      noticeTimer.current = null
+    }, ms)
+  }, [])
+
   // ---------- 音频库（契约 5）----------
   // 清单文件（custom-audio-lib- 前缀按契约 5.1，清单未加载完时兜底）：解绑/换绑/删框都不删文件，只能在音频列删除
   const isLibFile = useCallback((fileName: string) => fileName.startsWith('custom-audio-lib-') || libItems.some((i) => i.fileName === fileName), [libItems])
@@ -337,6 +359,10 @@ export default function EditorPage() {
     return m
   }, [data?.customCodes.regions])
   const sel = boxes.find((b) => b.key === selKey) ?? null
+  const excluded = useMemo(() => new Set(data?.alignment.excludedBoxKeys ?? []), [data?.alignment.excludedBoxKeys])
+  useEffect(() => {
+    if (sel) setActivePage(sel.pageIndex)
+  }, [sel])
   // 与 worker 导出相同的区域规划与码值分配，供点阵预览和「显示码值」使用
   const plan = useMemo(() => (data ? planCodes(mode, data) : null), [data, mode])
 
@@ -442,6 +468,60 @@ export default function EditorPage() {
     [data, id, isLibFile, update],
   )
 
+  const copyBox = useCallback(
+    (b: EditorBox) => {
+      if (!data) return
+      setBoxClip(copyBoxToClipboard(mode, data, b))
+      setLastPasted(null)
+      flashNotice('已复制铺码框（Ctrl+V 粘贴）')
+    },
+    [data, mode, flashNotice],
+  )
+
+  const pasteBox = useCallback(
+    (opts?: { page?: number; anchor?: { x: number; y: number } }) => {
+      if (!data || !boxClip || !sizes.length) return
+      const rawPage = opts?.page ?? sel?.pageIndex ?? activePage ?? boxClip.sourcePageIndex
+      const targetPage = Math.min(sizes.length, Math.max(1, rawPage))
+      const pageSize = sizes[targetPage - 1]
+      if (!pageSize) return
+      const existingBoxes = (byPage.get(targetPage) ?? []).filter((b) => !excluded.has(b.key)).map((b) => b.box)
+      const hasLastOnPage = !!(lastPasted && lastPasted.pageIndex === targetPage)
+      const baseBox = !opts?.anchor && hasLastOnPage ? lastPasted!.box : boxClip.box
+      const samePage = hasLastOnPage || targetPage === boxClip.sourcePageIndex
+      const targetBox = computePasteBox(baseBox, pageSize, existingBoxes, {
+        pad: Number(data.aux.boxPadding) || 0,
+        samePage,
+        anchor: opts?.anchor,
+      })
+      const { data: nextData, newKey } = pasteBoxFromClipboard(mode, data, boxClip, targetPage, targetBox)
+      update(() => nextData)
+      setLastPasted({ pageIndex: targetPage, box: targetBox })
+      setActivePage(targetPage)
+      setSelKey(newKey)
+      requestAnimationFrame(() => {
+        scrollRef.current?.querySelector(`[data-box="${CSS.escape(newKey)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      })
+      flashNotice('已粘贴铺码框')
+    },
+    [activePage, boxClip, byPage, data, excluded, flashNotice, lastPasted, mode, sel?.pageIndex, sizes, update],
+  )
+
+  useEffect(() => {
+    if (!ctxMenu) return
+    const close = () => setCtxMenu(null)
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('wheel', close, { passive: true })
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('wheel', close)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [ctxMenu])
+
   /** 默认尺寸：矩形 30×22mm、圆形 26×26mm，按 1mm ≈ 144/25.4 OCR 像素换算，以点击处为中心。 */
   const defaultBox = (page: number, cx: number, cy: number, shape: 'rect' | 'ellipse'): Box => {
     const size = sizes[page - 1]
@@ -452,6 +532,7 @@ export default function EditorPage() {
   }
 
   const onPageDown = (page: number, ratio: number) => (e: React.PointerEvent<HTMLDivElement>) => {
+    setActivePage(page)
     if (tool === 'select' || e.button !== 0) {
       if (e.target === e.currentTarget || (e.target as HTMLElement).tagName === 'CANVAS') setSelKey(null)
       return
@@ -467,6 +548,7 @@ export default function EditorPage() {
     if (tool !== 'select' || e.button !== 0) return
     e.stopPropagation()
     setSelKey(b.key)
+    setActivePage(b.pageIndex)
     const base = { key: b.key, page: b.pageIndex, ratio, start: b.box, cx: e.clientX, cy: e.clientY, moved: false }
     setDrag(handle ? { kind: 'resize', handle, ...base } : { kind: 'move', ...base })
   }
@@ -975,16 +1057,22 @@ export default function EditorPage() {
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault()
         save().catch(() => {})
-      } else if (mod && e.key.toLowerCase() === 'c' && range) {
-        setClip({ start: range.start, end: range.end, src: clipSrc })
-        setNotice('已复制区间')
-      } else if (mod && e.key.toLowerCase() === 'v' && clip && canPaste) {
-        setRange(clip.start, clip.end)
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+        if (!window.getSelection()?.toString() && sel) {
+          e.preventDefault()
+          copyBox(sel)
+        }
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v') {
+        if (boxClip) {
+          e.preventDefault()
+          pasteBox()
+        }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
         e.preventDefault()
         deleteBox(sel)
       } else if (e.key === 'Escape') {
-        if (tool !== 'select' || drag?.kind === 'create') {
+        if (ctxMenu) setCtxMenu(null)
+        else if (tool !== 'select' || drag?.kind === 'create') {
           // 取消绘制：丢弃正在拖出的区域并退出绘制模式
           if (drag?.kind === 'create') setDrag(null)
           setTool('select')
@@ -1016,7 +1104,6 @@ export default function EditorPage() {
   const displayWidth = BASE_WIDTH * zoom
   // 指定了入口区域时不铺贴纸也不加入口页；cover 只显示入口页，first 嵌在第 1 页上
   const cover = !!data && !data.aux.entryBoxKey && data.aux.entryPlacement === 'cover' ? coverPageGeometry(data.aux, displayWidth, bookPageMm) : null
-  const excluded = new Set(data?.alignment.excludedBoxKeys ?? [])
   const placedPages = new Map<string, number[]>()
   for (const b of boxes) if (b.audioFileName && b.kind !== 'sentence' && !excluded.has(b.key)) placedPages.set(b.audioFileName, [...(placedPages.get(b.audioFileName) ?? []), b.pageIndex])
 
@@ -1052,6 +1139,15 @@ export default function EditorPage() {
             <span className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${data?.aux.enabled ? 'translate-x-4' : ''}`} />
           </button>
         </label>
+        {boxClip && (
+          <button
+            onClick={() => pasteBox()}
+            title="粘贴铺码框（Ctrl+V）"
+            className="flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs text-indigo-700 hover:bg-indigo-100"
+          >
+            <ClipboardPaste size={14} /> 粘贴铺码框
+          </button>
+        )}
         <button
           onClick={() => save().catch(() => {})}
           disabled={!data || saving}
@@ -1241,7 +1337,18 @@ export default function EditorPage() {
                           }}
                           onDrop={onPageDrop(page, ratio)}
                           onPointerDown={(e) => {
-                            if (tool === 'select' && e.target === e.currentTarget) setSelKey(null)
+                            if (tool === 'select' && e.target === e.currentTarget) {
+                              setSelKey(null)
+                              setActivePage(page)
+                            }
+                          }}
+                          onContextMenu={(e) => {
+                            if (tool !== 'select' || !boxClip) return
+                            e.preventDefault()
+                            const rect = e.currentTarget.getBoundingClientRect()
+                            const anchor = { x: (e.clientX - rect.left) / ratio, y: (e.clientY - rect.top) / ratio }
+                            setActivePage(page)
+                            setCtxMenu({ x: e.clientX, y: e.clientY, page, anchor })
                           }}
                           style={{ pointerEvents: tool === 'select' ? 'auto' : 'none' }}
                         >
@@ -1282,6 +1389,18 @@ export default function EditorPage() {
                                 data-box={b.key}
                                 title={b.text}
                                 onPointerDown={onBoxDown(b, ratio)}
+                                onContextMenu={(e) => {
+                                  if (tool !== 'select') return
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  const parentRect = e.currentTarget.parentElement?.getBoundingClientRect()
+                                  const anchor = parentRect
+                                    ? { x: (e.clientX - parentRect.left) / ratio, y: (e.clientY - parentRect.top) / ratio }
+                                    : { x: b.box.x + b.box.width / 2, y: b.box.y + b.box.height / 2 }
+                                  setSelKey(b.key)
+                                  setActivePage(b.pageIndex)
+                                  setCtxMenu({ x: e.clientX, y: e.clientY, page: b.pageIndex, anchor, box: b })
+                                }}
                                 onDragEnter={() => setDragOverKey(b.key)}
                                 onDragLeave={() => setDragOverKey((k) => (k === b.key ? null : k))}
                                 className={`absolute border ${color} ${b.shape === 'ellipse' ? 'rounded-full' : 'rounded-sm'} ${active ? 'z-10 !border-rose-600 shadow-[0_0_0_1px_rgba(225,29,72,.6)]' : ''} ${dragOverKey === b.key ? 'ring-2 ring-indigo-400' : ''} cursor-move`}
@@ -1306,17 +1425,30 @@ export default function EditorPage() {
                                         className={`absolute z-20 h-3 w-3 rounded-[3px] border border-slate-600 bg-white ${HANDLE_POS[h]}`}
                                       />
                                     ))}
-                                    <button
-                                      title={deleteTitle}
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        deleteBox(b)
-                                      }}
-                                      className="absolute top-1 right-1 z-30 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-white shadow hover:bg-red-600"
-                                    >
-                                      <X size={11} strokeWidth={3} />
-                                    </button>
+                                    <div className="absolute top-1 right-1 z-30 flex items-center gap-1">
+                                      <button
+                                        title="复制铺码框（Ctrl+C）"
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          copyBox(b)
+                                        }}
+                                        className="flex h-4 w-4 items-center justify-center rounded-full bg-slate-700 text-white shadow hover:bg-slate-800"
+                                      >
+                                        <Copy size={10} strokeWidth={2.5} />
+                                      </button>
+                                      <button
+                                        title={deleteTitle}
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          deleteBox(b)
+                                        }}
+                                        className="flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-white shadow hover:bg-red-600"
+                                      >
+                                        <X size={11} strokeWidth={3} />
+                                      </button>
+                                    </div>
                                   </>
                                 )}
                               </div>
@@ -1363,6 +1495,17 @@ export default function EditorPage() {
                   const b = boxes.find((x) => x.key === key)
                   if (b) scrollToBox(b)
                 }}
+                onCopyRange={() => {
+                  if (!range) return
+                  setClip({ start: range.start, end: range.end, src: clipSrc })
+                  flashNotice('已复制区间')
+                }}
+                onPasteRange={() => {
+                  if (!clip || !canPaste) return
+                  setRange(clip.start, clip.end)
+                  flashNotice('已粘贴区间')
+                }}
+                canPasteRange={canPaste}
               />
             )}
           </main>
@@ -1396,6 +1539,61 @@ export default function EditorPage() {
                 onDelete={deleteLibItem}
               />
             </>
+          )}
+        </div>
+      )}
+      {ctxMenu && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-[300] min-w-[180px] rounded-lg border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-lg"
+          style={{
+            left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 200)),
+            top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - (ctxMenu.box ? 130 : 50))),
+          }}
+        >
+          {ctxMenu.box ? (
+            <>
+              <button
+                onClick={() => {
+                  copyBox(ctxMenu.box!)
+                  setCtxMenu(null)
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+              >
+                <Copy size={13} className="text-slate-500" /> 复制铺码框（Ctrl+C）
+              </button>
+              <button
+                disabled={!boxClip}
+                onClick={() => {
+                  pasteBox({ page: ctxMenu.page })
+                  setCtxMenu(null)
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ClipboardPaste size={13} className="text-slate-500" /> 粘贴铺码框（Ctrl+V）
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              <button
+                onClick={() => {
+                  deleteBox(ctxMenu.box!)
+                  setCtxMenu(null)
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-600 hover:bg-red-50"
+              >
+                <X size={13} /> {ctxMenu.box.kind === 'custom' ? '删除区域（Delete）' : '不赋码（Delete）'}
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => {
+                pasteBox({ page: ctxMenu.page, anchor: ctxMenu.anchor })
+                setCtxMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100"
+            >
+              <ClipboardPaste size={13} className="text-slate-500" /> 粘贴铺码框到此位置（Ctrl+V）
+            </button>
           )}
         </div>
       )}

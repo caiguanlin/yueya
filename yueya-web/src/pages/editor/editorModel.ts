@@ -11,6 +11,7 @@ import {
   type BookCustomCodes,
   type BookOcr,
   type Box,
+  type CustomAudioEntry,
   type CustomRegion,
 } from '../../api/editorTypes'
 
@@ -119,7 +120,7 @@ export function buildBoxes(audioMode: string, d: EditorData): EditorBox[] {
       pageIndex: r.pageIndex,
       box: { x: r.x, y: r.y, width: r.width, height: r.height },
       shape: r.shape === 'ellipse' ? 'ellipse' : 'rect',
-      text: r.audioFileName ? `手工区域 · ${r.audioFileName.split('/').pop()}` : '手工区域',
+      text: r.label || (r.audioFileName ? `手工区域 · ${r.audioFileName.split('/').pop()}` : '手工区域'),
       audioFileName: r.audioFileName,
     })
   }
@@ -156,13 +157,20 @@ export function removeKeyArtifacts(d: EditorData, key: string): EditorData {
   return { ...d, alignment: al, customAudio: { version: 1, entries }, aux }
 }
 
-export function newRegion(pageIndex: number, box: Box, shape: 'rect' | 'ellipse', audioFileName?: string): CustomRegion {
+export function newRegion(
+  pageIndex: number,
+  box: Box,
+  shape: 'rect' | 'ellipse',
+  audioFileName?: string,
+  label?: string,
+): CustomRegion {
   return {
     id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     pageIndex,
     ...box,
     shape,
     audioFileName,
+    ...(label ? { label } : {}),
     createdAt: new Date().toISOString(),
   }
 }
@@ -556,7 +564,7 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
     if (r.id == null || !page) continue
     const box = { x: Number(r.x) || 0, y: Number(r.y) || 0, width: Number(r.width) || 0, height: Number(r.height) || 0 }
     const key = customKey(r.id)
-    add(key, Math.trunc(page), box, null, [key], 1, true)
+    add(key, Math.trunc(page), box, r.audioFileName ? { sourceFile: r.audioFileName, segments: [] } : null, [key], 1, true)
   }
   avoidPaddingOverlap(regions)
 
@@ -617,6 +625,150 @@ export function planCodes(audioMode: string, d: EditorData): CodePlan {
     if (r.boxKey.endsWith(':page')) pageRegions.set(r.pageIndex, r)
   }
   return { regions: assigned, byBoxKey, pageRegions, noAudioKeys: noAudio, newOffsets, conflicts: findOverlaps(assigned), error }
+}
+
+// ---------------------------------------------------------------- 复制粘贴铺码框
+
+export interface BoxClipboard {
+  sourcePageIndex: number
+  box: Box
+  shape: 'rect' | 'ellipse'
+  label: string
+  sharedRange: { start: number; end: number; text: string } | null
+  customAudio: CustomAudioEntry | null
+  audioFileName?: string
+  repeatCount?: number
+}
+
+/** 将选中铺码框快照到编辑器内部剪贴板。 */
+export function copyBoxToClipboard(mode: string, d: EditorData, b: EditorBox): BoxClipboard {
+  const entry = d.customAudio.entries[b.key]
+  const customAudio: CustomAudioEntry | null = entry ? { ...entry } : null
+  let sharedRange: BoxClipboard['sharedRange'] = null
+  if (mode === 'single' && !customAudio) {
+    const r = effectiveRange(d, b)
+    if (r) sharedRange = { start: r.start, end: r.end, text: d.alignment.manualRanges?.[b.key]?.text ?? b.text }
+  }
+  const rawRepeat = d.alignment.repeatCounts?.[b.key] ?? 1
+  return {
+    sourcePageIndex: b.pageIndex,
+    box: { ...b.box },
+    shape: b.shape,
+    label: b.text,
+    sharedRange,
+    customAudio,
+    audioFileName: mode !== 'single' ? b.audioFileName : undefined,
+    ...(rawRepeat > 1 ? { repeatCount: clampRepeat(rawRepeat) } : {}),
+  }
+}
+
+/** 计算粘贴目标框位置：指定锚点居中、跨页优先原位、或自动避开同页已有框。 */
+export function computePasteBox(
+  baseBox: Box,
+  pageSize: { width: number; height: number },
+  existingBoxes: Box[],
+  options: { pad?: number; samePage: boolean; anchor?: { x: number; y: number } },
+): Box {
+  const pw = pageSize.width
+  const ph = pageSize.height
+  if (options.anchor) {
+    return clampBox(
+      {
+        x: options.anchor.x - baseBox.width / 2,
+        y: options.anchor.y - baseBox.height / 2,
+        width: baseBox.width,
+        height: baseBox.height,
+      },
+      pw,
+      ph,
+    )
+  }
+
+  const gap = Math.max(16, (options.pad ?? 0) * 2 + 8)
+  const overlapsAny = (cand: Box) => existingBoxes.some((eb) => intersectBox(cand, eb) !== null)
+  const clampedBase = clampBox(baseBox, pw, ph)
+  if (!options.samePage && !overlapsAny(clampedBase)) return clampedBase
+
+  const w = clampedBase.width
+  const h = clampedBase.height
+  const candidates: Box[] = [
+    { x: clampedBase.x, y: Math.round(baseBox.y + baseBox.height + gap), width: w, height: h },
+    { x: clampedBase.x, y: Math.round(baseBox.y - baseBox.height - gap), width: w, height: h },
+    { x: Math.round(baseBox.x + baseBox.width + gap), y: clampedBase.y, width: w, height: h },
+    { x: Math.round(baseBox.x - baseBox.width - gap), y: clampedBase.y, width: w, height: h },
+  ]
+  for (const cand of candidates) {
+    if (cand.x < 0 || cand.y < 0 || cand.x + cand.width > pw || cand.y + cand.height > ph) continue
+    if (!overlapsAny(cand)) return cand
+  }
+
+  const fallback = clampBox({ ...baseBox, x: baseBox.x + 24, y: baseBox.y + 24 }, pw, ph)
+  if (fallback.x === Math.round(baseBox.x) && fallback.y === Math.round(baseBox.y)) {
+    return clampBox({ ...baseBox, x: baseBox.x - 24, y: baseBox.y - 24 }, pw, ph)
+  }
+  return fallback
+}
+
+/** 根据剪贴板快照在目标页生成新自定义区域，并写入音频区间、自定义音源与复读次数。 */
+export function pasteBoxFromClipboard(
+  mode: string,
+  d: EditorData,
+  clip: BoxClipboard,
+  pageIndex: number,
+  targetBox: Box,
+): { data: EditorData; newKey: string } {
+  const r = newRegion(pageIndex, targetBox, clip.shape, clip.audioFileName, clip.label)
+  const newKey = customKey(r.id)
+  const now = new Date().toISOString()
+
+  let alignment = d.alignment
+  if (mode === 'single' && !clip.customAudio && clip.sharedRange) {
+    alignment = {
+      ...alignment,
+      manualRanges: {
+        ...(alignment.manualRanges ?? {}),
+        [newKey]: {
+          start: clip.sharedRange.start,
+          end: clip.sharedRange.end,
+          sentenceIndexes: [],
+          text: clip.sharedRange.text,
+          updatedAt: now,
+        },
+      },
+    }
+  }
+  if (clip.repeatCount && clip.repeatCount > 1) {
+    alignment = {
+      ...alignment,
+      repeatCounts: {
+        ...(alignment.repeatCounts ?? {}),
+        [newKey]: clampRepeat(clip.repeatCount),
+      },
+    }
+  }
+
+  const customAudio: BookCustomAudio = clip.customAudio
+    ? {
+        ...d.customAudio,
+        entries: {
+          ...d.customAudio.entries,
+          [newKey]: { ...clip.customAudio, updatedAt: now },
+        },
+      }
+    : d.customAudio
+
+  return {
+    data: {
+      ...d,
+      alignment,
+      customCodes: {
+        ...d.customCodes,
+        regions: [...d.customCodes.regions, r],
+      },
+      customAudio,
+    },
+    newKey,
+  }
 }
 
 export async function saveAll(id: string, d: EditorData, audioMode: string) {

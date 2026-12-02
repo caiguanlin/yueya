@@ -1,7 +1,7 @@
 // 停靠在主预览底部的音轨面板：wavesurfer 波形（SubHero 字幕编辑器风格：缩放、区间拖拽、悬停时间、小图导航）、试听、入口码、更换音源/重置。
 // media 用现有的 audio 元素驱动（遍数/重复逻辑不变），peaks+duration 走缓存跳过整段解码。
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Pause, Play, RotateCcw, Upload, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Pause, Play, RotateCcw, Upload, X, ZoomIn, ZoomOut } from 'lucide-react'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin, { type Region } from 'wavesurfer.js/plugins/regions'
 import HoverPlugin from 'wavesurfer.js/plugins/hover'
@@ -182,6 +182,9 @@ export interface TrackPanelProps {
   /** single 共享音轨：识别字幕行（只读标签带，固定在音频时间上）；boxKey 为该行命中的句子框，点击选中 */
   cues?: { start: number; end: number; text: string; boxKey?: string }[]
   onPickCue?: (key: string) => void
+  onCopyRange?: () => void
+  onPasteRange?: () => void
+  canPasteRange?: boolean
 }
 
 export default function TrackPanel(p: TrackPanelProps) {
@@ -544,9 +547,17 @@ export default function TrackPanel(p: TrackPanelProps) {
           {playing ? <Pause size={13} /> : <Play size={13} />} {playing ? '播放中' : '试听'}
         </button>
         {p.editableRange && (
-          <button className={btn} onClick={p.onResetRange} disabled={!p.range?.manual} title={p.wholeFile ? '取消裁剪，整段播放' : undefined}>
-            <RotateCcw size={13} /> 重置
-          </button>
+          <>
+            <button className={btn} onClick={p.onCopyRange} disabled={!p.range} title="复制当前音频区间">
+              <Copy size={13} /> 复制区间
+            </button>
+            <button className={btn} onClick={p.onPasteRange} disabled={!p.canPasteRange} title="粘贴音频区间到当前音源">
+              <ClipboardPaste size={13} /> 粘贴区间
+            </button>
+            <button className={btn} onClick={p.onResetRange} disabled={!p.range?.manual} title={p.wholeFile ? '取消裁剪，整段播放' : undefined}>
+              <RotateCcw size={13} /> 重置
+            </button>
+          </>
         )}
         <button className={`${btn} ${p.isEntry ? 'border-amber-400 bg-amber-50 text-amber-700' : ''}`} onClick={p.onToggleEntry}>
           {p.isEntry ? '已设为入口码' : '作为入口码'}
@@ -604,7 +615,7 @@ export default function TrackPanel(p: TrackPanelProps) {
             <div className="flex h-[141px] items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-400">该区域还没有可用音频</div>
           )}
           <div className="text-[11px] text-slate-400">
-            点击波形播放；空白处拖动可框选区间，拖动/拉伸色块调整起止；上方滑杆缩放；放大后滚轮或拖动下方小图平移，点击小图跳转。Ctrl+C / Ctrl+V 复制粘贴区间。
+            点击波形播放；空白处拖动可框选区间，拖动/拉伸色块调整起止；上方滑杆缩放；放大后滚轮或拖动下方小图平移，点击小图跳转。画布选中框按 Ctrl+C / Ctrl+V 复制粘贴铺码框。
             {p.customAudioName && (
               <span className="ml-2 text-indigo-600">
                 自定义音源：{p.customAudioName}

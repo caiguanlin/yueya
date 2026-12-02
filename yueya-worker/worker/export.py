@@ -315,7 +315,8 @@ def plan_regions(project: dict[str, Any], ocr: dict[str, Any] | None, alignment:
         if r.get("id") is None or not page:
             continue
         box = {k: float(r.get(k) or 0) for k in ("x", "y", "width", "height")}
-        add(f"custom:{r['id']}", int(page), box, None, priority=1, custom=True)
+        base_audio = {"sourceFile": r["audioFileName"], "segments": []} if r.get("audioFileName") else None
+        add(f"custom:{r['id']}", int(page), box, base_audio, priority=1, custom=True)
     _avoid_padding_overlap(regions)
     return regions
 
