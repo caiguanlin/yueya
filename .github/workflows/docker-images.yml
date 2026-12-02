@@ -36,6 +36,9 @@ jobs:
   test-images:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +46,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Select GHCR cache reference
+        id: cache
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ matrix.service }}
+        run: printf 'ref=ghcr.io/%s/yueya-%s:buildcache\n' "${OWNER,,}" "$SERVICE" >> "$GITHUB_OUTPUT"
+      - name: Authenticate to GHCR for cache write
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and run image build-time tests
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -50,14 +66,14 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: yueya-${{ matrix.service }}:ci
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          cache-from: type=registry,ref=${{ steps.cache.outputs.ref }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0},mode=max', steps.cache.outputs.ref) || '' }}
       - name: Check Nginx configuration
         if: matrix.service == 'web'
         run: docker run --rm --add-host server:127.0.0.1 --entrypoint nginx yueya-web:ci -t
-      - name: Check Java runtime
+      - name: Check Spring Boot layered startup without network
         if: matrix.service == 'server'
-        run: docker run --rm --network none --entrypoint java yueya-server:ci -version
+        run: docker run --rm --network none -e JAVA_TOOL_OPTIONS=-Dspring.context.exit=onRefresh yueya-server:ci
       - name: Test real OCR, TTS, ASR and audio encoding without network
         if: matrix.service == 'worker'
         run: docker run --rm --network none --entrypoint python yueya-worker:ci -m tools.container_smoke
@@ -77,12 +93,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Select registry image name
+      - name: Select registry image and cache names
         id: image
         env:
           OWNER: ${{ github.repository_owner }}
           SERVICE: ${{ matrix.service }}
-        run: printf 'name=ghcr.io/%s/yueya-%s\n' "${OWNER,,}" "$SERVICE" >> "$GITHUB_OUTPUT"
+        run: |
+          printf 'name=ghcr.io/%s/yueya-%s\n' "${OWNER,,}" "$SERVICE" >> "$GITHUB_OUTPUT"
+          printf 'cache_ref=ghcr.io/%s/yueya-%s:buildcache\n' "${OWNER,,}" "$SERVICE" >> "$GITHUB_OUTPUT"
       - name: Authenticate to GHCR
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
@@ -99,7 +117,7 @@ jobs:
             type=sha,format=long,prefix=sha-
             type=semver,pattern={{version}}
             type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
-      - name: Publish tested image
+      - name: Publish tested image to GHCR
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -108,12 +126,64 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          cache-from: type=registry,ref=${{ steps.image.outputs.cache_ref }}
           provenance: mode=min
           sbom: true
-      - name: Record published digest
+      - name: Record published GHCR digest
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: printf '%s@%s\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check TCR mirror configuration
+        id: tcr
+        env:
+          TCR_REGISTRY: ${{ secrets.TCR_REGISTRY }}
+          TCR_NAMESPACE: ${{ secrets.TCR_NAMESPACE }}
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          if [ -n "$TCR_REGISTRY" ] && [ -n "$TCR_NAMESPACE" ] && [ -n "$TCR_USERNAME" ] && [ -n "$TCR_PASSWORD" ]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            echo 'TCR secrets not fully configured; skipping TCR mirror push.'
+          fi
+      - name: Authenticate to TCR
+        if: steps.tcr.outputs.enabled == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ${{ secrets.TCR_REGISTRY }}
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
+      - name: Generate TCR immutable and release tags
+        id: tcr_meta
+        if: steps.tcr.outputs.enabled == 'true'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ secrets.TCR_REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/yueya-${{ matrix.service }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long,prefix=sha-
+            type=semver,pattern={{version}}
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+      - name: Publish tested image to TCR
+        id: tcr_build
+        if: steps.tcr.outputs.enabled == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./yueya-${{ matrix.service }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tcr_meta.outputs.tags }}
+          labels: ${{ steps.tcr_meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ steps.image.outputs.cache_ref }}
+          provenance: false
+          sbom: false
+      - name: Record published TCR digest
+        if: steps.tcr.outputs.enabled == 'true'
+        env:
+          TCR_REGISTRY: ${{ secrets.TCR_REGISTRY }}
+          TCR_NAMESPACE: ${{ secrets.TCR_NAMESPACE }}
+          SERVICE: ${{ matrix.service }}
+          DIGEST: ${{ steps.tcr_build.outputs.digest }}
+        run: printf '%s/%s/yueya-%s@%s\n' "$TCR_REGISTRY" "$TCR_NAMESPACE" "$SERVICE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

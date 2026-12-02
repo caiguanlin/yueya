@@ -1,5 +1,5 @@
 # yueya-worker CPU 镜像（python:3.10-slim-bookworm，仅 linux amd64）。
-# 阶段：models（固定 revision 下载+sha256 校验，独立模型层）→ runtime（依赖+代码+模型，非 root）
+# 阶段：models（固定 revision 下载+sha256 校验，独立模型层）→ runtime（依赖+模型+代码，非 root）
 #       → test（root 装 pytest 跑全部单测，写成功标记）→ production（默认 target：runtime + 单测成功标记，
 #       无 tests/无 pytest）。默认 docker build 即 production；想跳过单测只出运行镜像用 --target runtime。
 # 模型清单：tools/models_manifest.json（kitten-tts-micro@1ccf72b2 + faster-whisper-base@ebe41f70，约 190MB）。
@@ -40,11 +40,12 @@ WORKDIR /app
 COPY requirements-lock.txt ./
 RUN pip install --no-cache-dir -r requirements-lock.txt \
  && pip install --no-cache-dir --no-deps "kittenml==0.9.7"
-COPY worker/ ./worker/
-COPY tools/__init__.py tools/fetch_models.py tools/check_models.py tools/container_smoke.py tools/models_manifest.json ./tools/
+# 模型目录（~193MB）与入口脚本极少变动，紧跟依赖层之后、早于高频变动代码，确保改代码时底层缓存稳定命中
+COPY --from=models /models/ /models/
 COPY docker/entrypoint.sh ./docker/entrypoint.sh
 RUN sed -i 's/\r$//' ./docker/entrypoint.sh && chmod 0755 ./docker/entrypoint.sh
-COPY --from=models /models/ /models/
+COPY tools/__init__.py tools/fetch_models.py tools/check_models.py tools/container_smoke.py tools/models_manifest.json ./tools/
+COPY worker/ ./worker/
 ENV HOME=/tmp
 USER 10001:10001
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
