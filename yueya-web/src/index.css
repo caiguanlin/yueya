@@ -201,7 +201,25 @@ body {
   animation: login-playhead var(--login-cycle) linear infinite;
 }
 
+/* 音色试听动态音柱 */
+@keyframes tts-eq {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.tts-eq-bar {
+  transform-origin: bottom;
+  animation: tts-eq 0.72s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .tts-eq-bar {
+    animation: none;
+  }
   .login-rise,
   .login-pop {
     animation: none;

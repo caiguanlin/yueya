@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlertTriangle, AudioLines, BookOpen, Cloud, Cpu, Loader2, Music, Pause, Play, Sparkles, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, BookOpen, Cloud, Cpu, Loader2, Music, Pause, Play, Sparkles, Volume2, X } from 'lucide-react'
 import { projectApi, uploadToOss } from '../../api/books'
 import type { AudioMode } from '../../api/types'
 import { IMAGE_EXT, imagesToPdf, naturalSort, titleFromImages } from './imagesToPdf'
@@ -13,6 +13,19 @@ const MODES: { value: AudioMode; name: string; desc: string; icon: typeof Music 
 const VOICES = {
   女声: ['Bella', 'Luna', 'Rosie', 'Kiki'],
   男声: ['Jasper', 'Bruno', 'Hugo', 'Leo'],
+}
+
+const TTS_SAMPLE_TEXT = 'Good morning! Let us read a wonderful story together.'
+
+const VOICE_META: Record<string, { tag: string; desc: string }> = {
+  Bella: { tag: '舒缓清晰', desc: '慢速柔和，适合启蒙跟读' },
+  Luna: { tag: '温和自然', desc: '娓娓道来，标准绘本叙事' },
+  Rosie: { tag: '轻柔甜美', desc: '亲切温暖，适合日常故事' },
+  Kiki: { tag: '清脆活泼', desc: '元气明快，充满童趣活力' },
+  Jasper: { tag: '沉稳标准', desc: '咬字清晰，自然故事旁白' },
+  Bruno: { tag: '低沉醇厚', desc: '嗓音磁性，适合睡前故事' },
+  Hugo: { tag: '清爽明快', desc: '轻松自然，节奏轻快' },
+  Leo: { tag: '慢速圆润', desc: '字正腔圆，适合逐句跟读' },
 }
 
 const stem = (name: string) => name.replace(/\.[^.]+$/, '')
@@ -33,7 +46,7 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
   const [composing, setComposing] = useState(false)
   const [audio, setAudio] = useState<File | null>(null)
   const [multiAudios, setMultiAudios] = useState<File[]>([])
-  const [model, setModel] = useState<'cloud' | 'local'>('cloud')
+  const [model, setModel] = useState<'cloud' | 'local'>('local')
   const [voice, setVoice] = useState('Bella')
   const [speed, setSpeed] = useState(1)
   const [busy, setBusy] = useState(false)
@@ -42,9 +55,30 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [audioDuration, setAudioDuration] = useState<number | null>(null)
   const [playing, setPlaying] = useState<string | null>(null)
+  const [ttsPlaying, setTtsPlaying] = useState<string | null>(null)
+  const [ttsProgress, setTtsProgress] = useState(0)
+  const [ttsPreviewError, setTtsPreviewError] = useState<string | null>(null)
   const bookInput = useRef<HTMLInputElement>(null)
   const player = useRef<HTMLAudioElement | null>(null)
+  const playerBlobUrl = useRef<string | null>(null)
   const drag = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null)
+
+  function stopPlayback() {
+    if (player.current) {
+      player.current.onended = null
+      player.current.ontimeupdate = null
+      player.current.onerror = null
+      player.current.pause()
+      player.current = null
+    }
+    if (playerBlobUrl.current) {
+      URL.revokeObjectURL(playerBlobUrl.current)
+      playerBlobUrl.current = null
+    }
+    setPlaying(null)
+    setTtsPlaying(null)
+    setTtsProgress(0)
+  }
 
   const sortedMulti = useMemo(() => naturalSort(multiAudios), [multiAudios])
 
@@ -69,13 +103,22 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
     return () => URL.revokeObjectURL(url)
   }, [audio])
 
+  // 试听 TTS 音色时，拖动语速滑条实时生效
+  useEffect(() => {
+    if (ttsPlaying && player.current) {
+      player.current.playbackRate = speed
+    }
+  }, [speed, ttsPlaying])
+
   useEffect(() => {
     if (!open) {
-      player.current?.pause()
-      setPlaying(null)
+      stopPlayback()
+      setTtsPreviewError(null)
       setOffset({ x: 0, y: 0 })
     }
   }, [open])
+
+  useEffect(() => () => stopPlayback(), [])
 
   if (!open) return null
 
@@ -86,7 +129,7 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
     setBookNote(null)
     setAudio(null)
     setMultiAudios([])
-    setModel('cloud')
+    setModel('local')
     setVoice('Bella')
     setSpeed(1)
     setProgress(null)
@@ -135,28 +178,57 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
 
   function togglePlay(f: File) {
     if (playing === f.name) {
-      player.current?.pause()
-      setPlaying(null)
+      stopPlayback()
       return
     }
-    player.current?.pause()
+    stopPlayback()
     const url = URL.createObjectURL(f)
     const a = new Audio(url)
-    a.onended = () => {
-      setPlaying(null)
-      URL.revokeObjectURL(url)
-    }
-    a.play().catch(() => setPlaying(null))
+    playerBlobUrl.current = url
+    a.onended = () => stopPlayback()
+    a.play().catch(() => stopPlayback())
     player.current = a
     setPlaying(f.name)
+  }
+
+  function playVoiceSample(v: string) {
+    setTtsPreviewError(null)
+    if (ttsPlaying === v) {
+      stopPlayback()
+      return
+    }
+    stopPlayback()
+    const src = `${import.meta.env.BASE_URL}tts-samples/${encodeURIComponent(v)}.mp3`
+    const a = new Audio(src)
+    a.playbackRate = speed
+    a.ontimeupdate = () => {
+      if (a.duration && Number.isFinite(a.duration)) {
+        setTtsProgress(Math.min(1, a.currentTime / a.duration))
+      }
+    }
+    a.onended = () => stopPlayback()
+    a.onerror = () => {
+      stopPlayback()
+      setTtsPreviewError(`音色 ${v} 试听样本加载失败`)
+    }
+    player.current = a
+    setTtsPlaying(v)
+    a.play().catch(() => {
+      stopPlayback()
+      setTtsPreviewError(`音色 ${v} 播放失败，请重试`)
+    })
+  }
+
+  function selectVoice(v: string) {
+    setVoice(v)
+    playVoiceSample(v)
   }
 
   async function submit() {
     if (!book) return
     setBusy(true)
     setError(null)
-    player.current?.pause()
-    setPlaying(null)
+    stopPlayback()
     try {
       setProgress('创建项目…')
       const project = await projectApi.create({
@@ -256,7 +328,11 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
                 <button
                   key={value}
                   disabled={busy}
-                  onClick={() => setMode(value)}
+                  onClick={() => {
+                    stopPlayback()
+                    setTtsPreviewError(null)
+                    setMode(value)
+                  }}
                   className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed ${
                     mode === value
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
@@ -340,17 +416,15 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
                     <div className="mt-1 text-slate-500">离线运行 · 免费</div>
                   </button>
                   <button
-                    disabled={busy}
-                    onClick={() => setModel('cloud')}
-                    className={`rounded-lg border p-2 text-left text-xs ${
-                      model === 'cloud' ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'
-                    }`}
+                    disabled
+                    title="云端模型暂未开放"
+                    className="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 p-2 text-left text-xs opacity-60"
                   >
-                    <div className="flex items-center gap-1 font-bold text-slate-700">
+                    <div className="flex items-center gap-1 font-bold text-slate-500">
                       <Cloud size={14} /> 云端模型
-                      <span className="rounded bg-amber-100 px-1 text-[10px] text-amber-700">高级</span>
+                      <span className="rounded bg-slate-200 px-1 text-[10px] text-slate-500">暂未开放</span>
                     </div>
-                    <div className="mt-1 text-slate-500">句子级时间戳</div>
+                    <div className="mt-1 text-slate-400">句子级时间戳</div>
                     <div className="mt-0.5 text-slate-400">{estCost ? `预计消耗 ${estCost} 积分` : '20 积分 / 60 秒'}</div>
                   </button>
                 </div>
@@ -398,8 +472,7 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
                     <button
                       disabled={busy}
                       onClick={() => {
-                        player.current?.pause()
-                        setPlaying(null)
+                        stopPlayback()
                         setMultiAudios([])
                       }}
                       className="px-2 text-xs text-slate-500 hover:text-rose-500"
@@ -434,33 +507,87 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
               </>
             )}
             {mode === 'tts' && (
-              // 结构与样式照原版（3652441 起）：合成音色两组按钮 + 语速滑条包在白卡里，绿色提示在卡外
+              // 结构与样式照原版（3652441 起）：合成音色两组按钮 + 试听预览条 + 语速滑条包在白卡里，绿色提示在卡外
               <div className="space-y-2">
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
                   <div>
-                    <span className="mb-1.5 block text-[11px] font-bold text-slate-500">合成音色（英文）</span>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500">合成音色（英文）</span>
+                      <span className="flex items-center gap-1 text-[10px] text-slate-400">
+                        <Volume2 size={11} /> 点击音色即试听
+                      </span>
+                    </div>
                     <div className="space-y-1.5">
                       {Object.entries(VOICES).map(([group, list]) => (
                         <div key={group} className="flex flex-wrap items-center gap-1.5">
                           <span className="w-8 shrink-0 text-[9px] font-bold uppercase tracking-wider text-slate-400">{group}</span>
-                          {list.map((v) => (
-                            <button
-                              key={v}
-                              type="button"
-                              disabled={busy}
-                              onClick={() => setVoice(v)}
-                              className={`rounded-md border px-2 py-1 text-[10px] font-bold transition-all ${
-                                voice === v
-                                  ? 'border-emerald-500 bg-emerald-500 text-white'
-                                  : 'border-slate-200 bg-white text-slate-500 hover:border-emerald-300'
-                              }`}
-                            >
-                              {v}
-                            </button>
-                          ))}
+                          {list.map((v) => {
+                            const active = voice === v
+                            const speaking = ttsPlaying === v
+                            return (
+                              <button
+                                key={v}
+                                type="button"
+                                disabled={busy}
+                                onClick={() => selectVoice(v)}
+                                title={`${v} · ${VOICE_META[v]?.tag ?? ''}（点击试听）`}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-bold transition-all ${
+                                  active
+                                    ? 'border-emerald-500 bg-emerald-500 text-white'
+                                    : 'border-slate-200 bg-white text-slate-500 hover:border-emerald-300 hover:text-emerald-700'
+                                }`}
+                              >
+                                <span>{v}</span>
+                                {speaking && (
+                                  <span className="inline-flex h-2.5 items-end gap-[1.5px]" aria-hidden="true">
+                                    <span className="tts-eq-bar h-full w-[1.5px] rounded-full bg-current" style={{ animationDelay: '0ms' }} />
+                                    <span className="tts-eq-bar h-full w-[1.5px] rounded-full bg-current" style={{ animationDelay: '180ms' }} />
+                                    <span className="tts-eq-bar h-full w-[1.5px] rounded-full bg-current" style={{ animationDelay: '360ms' }} />
+                                  </span>
+                                )}
+                              </button>
+                            )
+                          })}
                         </div>
                       ))}
                     </div>
+                  </div>
+                  {/* 当前选中音色试听卡片：展示声音风格、样句与播放进度，并与下方语速实时联动 */}
+                  <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-2">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => playVoiceSample(voice)}
+                        aria-label={ttsPlaying === voice ? `停止试听 ${voice}` : `试听 ${voice}`}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                          ttsPlaying === voice
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                        }`}
+                      >
+                        {ttsPlaying === voice ? <Pause size={12} /> : <Play size={12} className="translate-x-[0.5px]" />}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-700">{voice}</span>
+                          {VOICE_META[voice] && (
+                            <span className="rounded bg-emerald-100/80 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                              {VOICE_META[voice].tag}
+                            </span>
+                          )}
+                          <span className="truncate text-[10px] text-slate-400">{VOICE_META[voice]?.desc}</span>
+                        </div>
+                        <p className="mt-0.5 truncate text-[10px] italic text-slate-500">“{TTS_SAMPLE_TEXT}”</p>
+                      </div>
+                    </div>
+                    <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-200/80">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-[width] duration-100"
+                        style={{ width: `${ttsPlaying === voice ? Math.max(4, Math.round(ttsProgress * 100)) : 0}%` }}
+                      />
+                    </div>
+                    {ttsPreviewError && <p className="mt-1 text-[10px] text-rose-500">{ttsPreviewError}</p>}
                   </div>
                   <div className="flex items-center gap-3 border-t border-slate-100 pt-2.5">
                     <span className="shrink-0 text-[11px] font-bold text-slate-500">语速</span>
