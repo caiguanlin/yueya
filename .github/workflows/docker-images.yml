@@ -73,7 +73,7 @@ jobs:
         run: docker run --rm --add-host server:127.0.0.1 --entrypoint nginx yueya-web:ci -t
       - name: Check Spring Boot layered startup without network
         if: matrix.service == 'server'
-        run: docker run --rm --network none -e JAVA_TOOL_OPTIONS=-Dspring.context.exit=onRefresh yueya-server:ci
+        run: docker run --rm --network none --hostname localhost -e JAVA_TOOL_OPTIONS=-Dspring.context.exit=onRefresh yueya-server:ci
       - name: Test real OCR, TTS, ASR and audio encoding without network
         if: matrix.service == 'worker'
         run: docker run --rm --network none --entrypoint python yueya-worker:ci -m tools.container_smoke

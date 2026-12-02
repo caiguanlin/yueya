@@ -160,9 +160,9 @@ COPY worker/ ./worker/
 3. **CI 离线启动冒烟同步增强**（`.github/workflows/docker-images.yml`）：
    - `test-images` 中 `server` 的检查步骤已由单纯 `java -version` 升级为：
      ```bash
-     docker run --rm --network none -e JAVA_TOOL_OPTIONS=-Dspring.context.exit=onRefresh yueya-server:ci
+     docker run --rm --network none --hostname localhost -e JAVA_TOOL_OPTIONS=-Dspring.context.exit=onRefresh yueya-server:ci
      ```
-   - 真实走镜像默认 `ENTRYPOINT`，加载薄壳 `yueya-server.jar` 与 `lib/*.jar` 并以 `SPRING_PROFILES_ACTIVE=prod` 完成上下文初始化后在 `onRefresh` 钩子干净退出（退出码 0，约 2 秒，无外部依赖），避免路径或 `ENTRYPOINT` 异常被静默放过。
+   - 真实走镜像默认 `ENTRYPOINT`，加载薄壳 `yueya-server.jar` 与 `lib/*.jar` 并以 `SPRING_PROFILES_ACTIVE=prod` 完成上下文初始化后在 `onRefresh` 钩子干净退出（退出码 0，约 2 秒，无外部依赖；加 `--hostname localhost` 供 `--network none` 下 MyBatis-Plus `InetAddress.getLocalHost()` 解析），避免路径或 `ENTRYPOINT` 异常被静默放过。
 
 **为什么这样处理**：
 - 将“极少变化的 ~44 MB 第三方依赖”与“经常变化的 ~0.2 MB 业务代码”彻底拆成不同镜像层，且比 `JarLauncher` 方案启动链路更短、更贴合 Spring Boot 3.4 官方推荐。
