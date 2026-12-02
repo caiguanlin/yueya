@@ -3,6 +3,7 @@ import AppShell from './layout/AppShell'
 import RequireAuth from './auth/RequireAuth'
 import LoginPage from './pages/LoginPage'
 import PictureBooksPage from './pages/picture-books/PictureBooksPage'
+import AiCreationPage from './pages/ai-creation/AiCreationPage'
 import PlaceholderPage from './pages/PlaceholderPage'
 import ReviewPage from './pages/review/ReviewPage'
 import EditorPage from './pages/editor/EditorPage'
@@ -20,6 +21,7 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="/picture-books" replace /> },
       { path: '/picture-books', element: <PictureBooksPage /> },
       { path: '/picture-books/folder/:folderId', element: <PictureBooksPage /> },
+      { path: '/ai-creation', element: <AiCreationPage /> },
       {
         path: '/animations',
         element: <PlaceholderPage title="动画源" description="动画源功能待开放，当前版本请使用绘本。" />,

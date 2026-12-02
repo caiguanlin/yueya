@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from 'react-router'
-import { BookOpen, Clapperboard, LogOut, Settings, Wrench, type LucideIcon } from 'lucide-react'
+import { BookOpen, Clapperboard, LogOut, Settings, Sparkles, Wrench, type LucideIcon } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
 import Logo from './Logo'
 
@@ -10,10 +10,11 @@ interface NavItem {
   activeText: string
 }
 
-// 主导航顺序与激活色：动画源 orange-600 / 绘本 indigo-600 / 工具箱 teal-600
+// 主导航顺序与激活色：动画源 orange-600 / 绘本 indigo-600 / 自制教辅 amber-600 / 工具箱 teal-600
 const NAV: NavItem[] = [
   { to: '/animations', label: '动画源', icon: Clapperboard, activeText: 'text-orange-600' },
   { to: '/picture-books', label: '绘本', icon: BookOpen, activeText: 'text-indigo-600' },
+  { to: '/ai-creation', label: '自制教辅', icon: Sparkles, activeText: 'text-amber-600' },
   { to: '/toolbox', label: '工具箱', icon: Wrench, activeText: 'text-teal-600' },
 ]
 

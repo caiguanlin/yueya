@@ -56,3 +56,16 @@ yueya:
     upload-expire-seconds: 900
     max-upload-mb: ${OSS_MAX_UPLOAD_MB:350}
     download-expire-seconds: 3600
+  ai:
+    mock-fallback: ${AI_MOCK_FALLBACK:true}
+    worker-http-url: ${AI_WORKER_HTTP_URL:http://127.0.0.1:8091}
+    local-storage-dir: ${AI_LOCAL_STORAGE_DIR:./data/ai-creation}
+    tts-samples-dir: ${AI_TTS_SAMPLES_DIR:../yueya-web/public/tts-samples}
+    llm:
+      base-url: ${AI_LLM_BASE_URL:}
+      api-key: ${AI_LLM_API_KEY:}
+      model: ${AI_LLM_MODEL:deepseek-chat}
+    image:
+      base-url: ${AI_IMAGE_BASE_URL:}
+      api-key: ${AI_IMAGE_API_KEY:}
+      model: ${AI_IMAGE_MODEL:agnes-image-2.1-flash}
