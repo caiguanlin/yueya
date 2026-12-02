@@ -10,7 +10,7 @@
 
 - `worker/export.py` 原 `draw_placeholder_dots` / `placeholder_tile` 使用自造 4×4 数据位点阵，不能作为真实 OID。
 - 原 ZIP 只有 PDF、`1/<code>.mp3`、可选 `cover.mp3`、映射清单和说明，没有 NOB。
-- 原版本身提供独立的“ZIP → 小蝌蚪 NOB”转换工具，见 `analysis/frontend-findings.md:306`。
+- 原版本身提供独立的“ZIP → 小蝌蚪 NOB”转换工具。
 - 用户样本入口码为 56041，28 个内容音频，内容码 25002–25030 中缺 25025。当前项目有 29 个区域、无重叠；稳定码值保持不变。
 
 ## 证据来源与方法

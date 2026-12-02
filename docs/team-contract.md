@@ -1,7 +1,6 @@
 # 阅芽绘本平台：团队接口契约（Lead 维护）
 
-所有成员按本文对接。需要改契约时先发消息给 lead，不要各自发明。规格依据：
-`PepaPage-绘本源-本期复刻任务书.md`、`analysis/picture-book-ui-spec.md`、`analysis/picture-book-data-spec.md`、`analysis/frontend-findings.md`。
+所有成员按本文对接。需要改契约时先发消息给 lead，不要各自发明。
 
 ## 1. 存储
 
@@ -9,7 +8,7 @@
 - 多音频上传仍为 `audio/<uuid>.<ext>`（已实现，保留），mapping 里 `fileName` 写 `audio/<uuid>.<ext>`。
 - 辅码设置原版放 localStorage，本复刻存为项目文件 `aux-code.json`（便于课件包携带）。
 - JSON 结构严格按数据规格（BookOcr、alignment、mapping、custom-codes、custom-audio、辅码默认值）。坐标为 OCR 渲染平面像素（PDF 以 scale=2 渲染，即 144 dpi），页码 1 起始，sentenceIndex 0 起始（例外见下方页码基准表）。
-- 单音频产物格式与原版一致，写出一律用下面的结构。读取方（worker 重对齐、server `/reader` 和 `/analysis`）同时兼容旧 worker 写出的结构，旧结构见 `docs/picture-book-single-audio-plan.md` 4.2 节，旧项目不用重跑也能打开。
+- 单音频产物格式与原版一致，写出一律用下面的结构。读取方（worker 重对齐、server `/reader` 和 `/analysis`）同时兼容旧 worker 写出的结构（`subtitles.lrc` 方括号 `[mm:ss.xx]text`、`word-timestamps.json` 平铺 `words` 数组、`book-page-mapping.json` / `book-line-ocr-mapping.json` 数组形式 `mappings`），旧项目不用重跑也能打开。
   - `subtitles.lrc`：文件名不变，内容是 SRT 文本（序号、`HH:MM:SS,mmm --> HH:MM:SS,mmm`、文本，字幕之间空一行）。读取按内容判断：有 SRT 时间行就按 SRT，否则按方括号 LRC，都不是视为没有字幕。worker 的 `worker/subtitles.py` 与 server 的 `SubtitleParser` 规则一致。
   - `word-timestamps.json`：顶层只有 `version` 和 `words`，`words` 的键是字幕行号字符串（0 起始）：`{"version":1,"words":{"0":[{"text":"Hello","start":0.94,"end":1.25}]}}`。
   - `book-alignment.json`：`{version:1,sentenceCount,matchedCount,mode,alignments:[{sentenceIndex,start,end,confidence,words:[{start,end,confidence}]}]}`，未匹配的 start/end 为 -1。编辑器另写 `manualRanges`、`excludedBoxKeys`、`repeatCounts`、`boxOverrides` 和 `codeOffsets`（出码区域键 → 内容码偏移，码值 = contentStartCode + 偏移；每个区域独占一码、不按音频去重，偏移一经分配不回收，删框不重排、新框续编，换辅码粒度或点「重新编码」时清空），worker 重对齐时这五项原样保留，导出按 `codeOffsets` 赋码、缺的区域从最大偏移之后续编，与前端 `planCodes` 一致。
