@@ -63,4 +63,5 @@ export interface UploadPolicy {
   signature: string
   accessKeyId: string
   expireAt: number
+  maxBytes?: number
 }

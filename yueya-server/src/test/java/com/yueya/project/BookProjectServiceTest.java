@@ -172,7 +172,7 @@ class BookProjectServiceTest {
     void uploadPolicyLibraryAudioIgnoresStatus() {
         project("single", "completed", true, "completed", "completed", "completed", "completed");
         OssService.UploadPolicy policy =
-                new OssService.UploadPolicy("https://bucket.oss.com", "k", "p", "s", "ak", 1L);
+                new OssService.UploadPolicy("https://bucket.oss.com", "k", "p", "s", "ak", 1L, 200L * 1024 * 1024);
         when(ossService.createUploadPolicy(anyString(), eq(200L * 1024 * 1024))).thenReturn(policy);
 
         OssService.UploadPolicy result = service.uploadPolicy(USER_ID, PROJECT_ID,

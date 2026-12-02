@@ -32,6 +32,7 @@ services:
       context: ./yueya-server
     environment:
       <<: *oss
+      OSS_MAX_UPLOAD_MB: ${OSS_MAX_UPLOAD_MB:-350}
       SPRING_PROFILES_ACTIVE: prod
       TZ: Asia/Shanghai
       DB_URL: jdbc:mysql://mysql:3306/yueya?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&sslMode=DISABLED&allowPublicKeyRetrieval=true

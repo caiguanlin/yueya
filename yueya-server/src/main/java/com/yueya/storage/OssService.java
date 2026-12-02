@@ -43,7 +43,7 @@ public class OssService {
     }
 
     public record UploadPolicy(String host, String key, String policy, String signature,
-                               String accessKeyId, long expireAt) {
+                               String accessKeyId, long expireAt, long maxBytes) {
     }
 
     /** 对象摘要：key 为完整 OSS key，lastModified 为毫秒时间戳。 */
@@ -64,7 +64,7 @@ public class OssService {
         String rawPolicy = oss.generatePostPolicy(new Date(expireAt), conds);
         String encoded = BinaryUtil.toBase64String(rawPolicy.getBytes(StandardCharsets.UTF_8));
         String signature = oss.calculatePostSignature(rawPolicy);
-        return new UploadPolicy(bucketHost(), key, encoded, signature, cfg.accessKeyId(), expireAt);
+        return new UploadPolicy(bucketHost(), key, encoded, signature, cfg.accessKeyId(), expireAt, maxBytes);
     }
 
     public String signedGetUrl(String key) {

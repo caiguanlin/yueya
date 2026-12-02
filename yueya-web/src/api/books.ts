@@ -90,8 +90,35 @@ export const storageApi = {
   signedUrl: (key: string) => api<{ url: string }>(`/storage/signed-url?key=${encodeURIComponent(key)}`),
 }
 
-/** 使用后端签发的 PostPolicy 直传 OSS，带上传进度回调。 */
+function formatMb(bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`
+}
+
+function parseOssError(status: number, body: string): string {
+  const tag = (name: string) => body.match(new RegExp(`<${name}>([^<]+)</${name}>`))?.[1]?.trim()
+  const code = tag('Code')
+  if (code === 'EntityTooLarge') {
+    const maxAllowed = Number(tag('MaxSizeAllowed'))
+    return Number.isFinite(maxAllowed) && maxAllowed > 0
+      ? `文件过大，超过单文件上限（${formatMb(maxAllowed)}）`
+      : '文件过大，超过 OSS 单文件上限'
+  }
+  if (code === 'EntityTooSmall') return '文件内容为空，无法上传'
+  if (code === 'AccessDenied') return '上传凭证已过期或无权限，请重试'
+  const msg = tag('Message')
+  if (code && msg) return `上传失败（${status} ${code}：${msg}）`
+  return `上传失败（${status}）`
+}
+
+/** 使用后端签发的 PostPolicy 直传 OSS，带前置大小校验、上传进度回调与 OSS 错误解析。 */
 export function uploadToOss(policy: UploadPolicy, file: Blob, onProgress?: (ratio: number) => void): Promise<void> {
+  if (file.size <= 0) {
+    return Promise.reject(new Error('文件内容为空，无法上传'))
+  }
+  if (policy.maxBytes && file.size > policy.maxBytes) {
+    return Promise.reject(new Error(`文件过大（${formatMb(file.size)}），单文件上限 ${formatMb(policy.maxBytes)}`))
+  }
   return new Promise((resolve, reject) => {
     const form = new FormData()
     form.append('key', policy.key)
@@ -106,7 +133,8 @@ export function uploadToOss(policy: UploadPolicy, file: Blob, onProgress?: (rati
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress?.(e.loaded / e.total)
     }
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`上传失败（${xhr.status}）`)))
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(parseOssError(xhr.status, xhr.responseText || '')))
     xhr.onerror = () => reject(new Error('上传失败，请检查网络或 OSS 跨域设置'))
     xhr.send(form)
   })

@@ -241,7 +241,12 @@ export default function CreateBookDialog({ open, folderId, onClose, onCreated }:
 
       const upload = async (kind: 'source' | 'audio' | 'multi_audio', file: File, label: string) => {
         const policy = await projectApi.uploadPolicy(project.id, kind, file.name)
-        await uploadToOss(policy, file, (r) => setProgress(`上传${label} ${Math.round(r * 100)}%`))
+        try {
+          await uploadToOss(policy, file, (r) => setProgress(`上传${label} ${Math.round(r * 100)}%`))
+        } catch (e) {
+          const msg = (e as Error).message || '上传失败'
+          throw new Error(msg.startsWith('上传失败') ? `${label}${msg}` : `${label}上传失败：${msg}`)
+        }
         return policy.key
       }
 

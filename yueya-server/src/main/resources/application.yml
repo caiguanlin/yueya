@@ -54,5 +54,5 @@ yueya:
     access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
     # 上传签名有效期（秒）、单文件上限（MB）、下载签名 URL 有效期（秒）
     upload-expire-seconds: 900
-    max-upload-mb: 50
+    max-upload-mb: ${OSS_MAX_UPLOAD_MB:350}
     download-expire-seconds: 3600
