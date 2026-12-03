@@ -36,9 +36,7 @@ class AiAssetStorageTest {
                 true,
                 "http://127.0.0.1:8091",
                 tempDir.toString(),
-                "../yueya-web/public/tts-samples",
-                AppProperties.Ai.Llm.defaults(),
-                AppProperties.Ai.Image.defaults());
+                "../yueya-web/public/tts-samples");
         AppProperties props = new AppProperties(
                 null, new AppProperties.Auth(120), null, ossCfg, aiCfg);
         return new AiAssetStorage(ossService, props);

@@ -9,6 +9,8 @@ import ReviewPage from './pages/review/ReviewPage'
 import EditorPage from './pages/editor/EditorPage'
 import ReaderPage from './pages/reader/ReaderPage'
 
+import ModelSettingsPage from './pages/model-settings/ModelSettingsPage'
+
 export const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
   {
@@ -21,6 +23,7 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="/picture-books" replace /> },
       { path: '/picture-books', element: <PictureBooksPage /> },
       { path: '/picture-books/folder/:folderId', element: <PictureBooksPage /> },
+      { path: '/settings/models', element: <ModelSettingsPage /> },
       { path: '/ai-creation', element: <AiCreationPage /> },
       {
         path: '/animations',

@@ -465,6 +465,19 @@ try {
     assert.deepEqual(rec.aux, typesMod.DEFAULT_AI_AUX)
   })
 
+  await runCase('模型选择随项目保存，旧项目仍可读取', () => {
+    const project = storeMod.createProjectRecord({
+      topic: 'Garden', ttsVoice: 'Leo', ttsSpeed: 1, llmModelId: 'text-a', imageModelId: 'image-b',
+    })
+    let raw = ''
+    const storage = { setItem: (_key, value) => { raw = value }, getItem: () => raw }
+    storeMod.saveProjects([project, { id: 'legacy', title: 'Old' }], storage)
+    const [restored, legacy] = storeMod.loadProjects(storage)
+    assert.equal(restored.llmModelId, 'text-a')
+    assert.equal(restored.imageModelId, 'image-b')
+    assert.equal(legacy.imageModelId, undefined)
+  })
+
   await runCase('状态机 3：查看/返回/阶段变化（保留原位置更新）', () => {
     const p1 = storeMod.createProjectRecord({ topic: 'Apple', ttsVoice: 'Bella', ttsSpeed: 1 }, 1000)
     const p2 = storeMod.createProjectRecord({ topic: 'Tree', ttsVoice: 'Luna', ttsSpeed: 0.9 }, 2000)

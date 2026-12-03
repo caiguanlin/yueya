@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import { modelApi } from '../api/aiModels'
 import { NavLink, Outlet } from 'react-router'
 import { BookOpen, Clapperboard, LogOut, Settings, Sparkles, Wrench, type LucideIcon } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
@@ -22,6 +24,15 @@ const APP_VERSION = '0.1.0'
 
 export default function AppShell() {
   const { user, logout } = useAuth()
+
+  const [managerId, setManagerId] = useState<NonNullable<typeof user>['id'] | null>(null)
+  useEffect(() => {
+    let active = true
+    if (user) modelApi.canManage().then(allowed => {
+      if (active) setManagerId(allowed ? user.id : null)
+    }).catch(() => { if (active) setManagerId(null) })
+    return () => { active = false }
+  }, [user])
 
   return (
     <div className="flex h-full">
@@ -56,10 +67,9 @@ export default function AppShell() {
           <div className="truncate px-3 py-2 text-xs text-sidebar-muted" title={user?.email}>
             {user?.nickname}
           </div>
-          <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/[0.04]">
-            <Settings size={16} className="text-sidebar-icon" />
-            设置
-          </button>
+          {user && managerId === user.id && <NavLink to="/settings/models" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/[0.04]">
+            <Settings size={16} className="text-sidebar-icon" />模型设置
+          </NavLink>}
           <button
             onClick={logout}
             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-sidebar-muted hover:bg-black/[0.04]"

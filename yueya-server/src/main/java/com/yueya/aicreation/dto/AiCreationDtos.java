@@ -18,7 +18,7 @@ public final class AiCreationDtos {
     public record ExpandRequest(
             @NotBlank(message = "topic 不能为空") String topic,
             String language,
-            Integer branchCount) {
+            Integer branchCount, String modelConfigId) {
     }
 
     public record Branch(
@@ -41,7 +41,7 @@ public final class AiCreationDtos {
             Integer width,
             Integer height,
             Integer cols,
-            Integer rows) {
+            Integer rows, String modelConfigId) {
     }
 
     public record AtlasResponse(

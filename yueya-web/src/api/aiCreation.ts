@@ -2,6 +2,7 @@ import { api, ApiError, tokenStore } from './client'
 import type { AiVoiceName, OidRegion, TopicExpansion } from '../pages/ai-creation/types'
 
 export interface GenerateAtlasReq {
+  modelConfigId?: string
   topic: string
   labels: string[]
   width: number
@@ -71,10 +72,10 @@ function authHeaders(extra?: Record<string, string>): Record<string, string> {
 }
 
 export const aiCreationApi = {
-  expand: (topic: string, branchCount = 7) =>
+  expand: (topic: string, branchCount = 7, modelConfigId?: string) =>
     api<TopicExpansion>('/ai-creation/expand', {
       method: 'POST',
-      body: { topic, language: 'en', branchCount },
+      body: { topic, language: 'en', branchCount, modelConfigId },
     }),
 
   generateAtlas: (req: GenerateAtlasReq) =>

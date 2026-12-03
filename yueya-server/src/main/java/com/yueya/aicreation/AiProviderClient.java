@@ -6,6 +6,12 @@ import com.yueya.aicreation.dto.AiCreationDtos.AtlasResponse;
 import com.yueya.aicreation.dto.AiCreationDtos.Branch;
 import com.yueya.aicreation.dto.AiCreationDtos.ExpandResponse;
 import com.yueya.common.BizException;
+import com.yueya.aimodel.ModelRegistry;
+import com.yueya.aimodel.ModelConfig.Connection;
+import com.yueya.aimodel.ModelConfig.Capability;
+import com.yueya.aimodel.ModelConfig.Protocol;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.client.ResourceAccessException;
 import com.yueya.config.AppProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
@@ -27,6 +33,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -80,67 +87,69 @@ public class AiProviderClient {
             Map.entry("loves", "love"), Map.entry("likes", "like"), Map.entry("helps", "help")
     );
 
+    private final ModelRegistry registry;
     private final AppProperties props;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
 
-    public AiProviderClient(AppProperties props, ObjectMapper objectMapper) {
+    public AiProviderClient(AppProperties props, ObjectMapper objectMapper, ModelRegistry registry) {
+        this.registry = registry;
         this.props = props;
         this.objectMapper = objectMapper;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) Duration.ofSeconds(5).toMillis());
-        factory.setReadTimeout((int) Duration.ofSeconds(45).toMillis());
+        factory.setReadTimeout((int) Duration.ofSeconds(150).toMillis());
         this.restClient = RestClient.builder().requestFactory(factory).build();
     }
 
-    public ExpandResponse expandTopic(String rawTopic, String language, int branchCount) {
+    public ExpandResponse expandTopic(String rawTopic, String language, int branchCount, String modelConfigId) {
         String topic = rawTopic.trim();
         String lang = (language == null || language.isBlank()) ? "en" : language.trim();
         int count = Math.max(1, Math.min(branchCount, 10));
 
-        AppProperties.Ai.Llm llmCfg = props.ai().llm();
-        if (llmCfg != null && llmCfg.configured()) {
+        Connection cfg = registry.resolve(Capability.LLM, modelConfigId);
+        if (cfg != null) {
             try {
-                ExpandResponse remote = callLlmExpand(llmCfg, topic, lang, count);
-                if (remote != null && remote.branches() != null && !remote.branches().isEmpty()) {
-                    return remote;
-                }
-            } catch (Exception e) {
-                log.warn("调用 LLM 主题拓展失败: {}", e.getMessage());
-                if (!mockFallbackEnabled()) {
-                    throw new BizException(502, "主题拓展服务调用失败: " + e.getMessage());
-                }
+                ExpandResponse result = callLlmExpand(cfg, topic, lang, count);
+                if (result == null) throw new IOException("empty expansion");
+                return result;
+            } catch (Exception ex) {
+                handleRemoteFailure(modelConfigId, "主题拓展", ex);
             }
         } else if (!mockFallbackEnabled()) {
-            throw new BizException(503, "未配置 LLM 服务且已禁用本地回退");
+            throw new BizException(503, "请管理员配置文本模型");
         }
 
         return deterministicExpand(topic, count);
     }
 
-    public AtlasResponse generateAtlas(String topic, List<String> labels, int width, int height, int cols, int rows) {
-        AppProperties.Ai.Image imgCfg = props.ai().image();
-        if (imgCfg != null && imgCfg.configured()) {
+    public AtlasResponse generateAtlas(String topic, List<String> labels, int width, int height, int cols, int rows, String modelConfigId) {
+        Connection cfg = registry.resolve(Capability.IMAGE, modelConfigId);
+        if (cfg != null) {
             try {
-                String dataUrl = callRemoteImageAtlas(imgCfg, topic, labels, width, height, cols, rows);
-                if (dataUrl != null && !dataUrl.isBlank()) {
-                    return new AtlasResponse(dataUrl, width, height, false);
-                }
-            } catch (Exception e) {
-                log.warn("调用外部生图服务失败，将回退到本地插画图集: {}", e.getMessage());
-                if (!mockFallbackEnabled()) {
-                    throw new BizException(502, "插画图集生成失败: " + e.getMessage());
-                }
+                return callRemoteImageAtlas(cfg, topic, labels, width, height, cols, rows);
+            } catch (Exception ex) {
+                handleRemoteFailure(modelConfigId, "插画生成", ex);
             }
         } else if (!mockFallbackEnabled()) {
-            throw new BizException(503, "未配置生图服务且已禁用本地回退");
+            throw new BizException(503, "请管理员配置生图模型");
         }
 
         String dataUrl = renderProceduralAtlas(labels, width, height, cols, rows);
         return new AtlasResponse(dataUrl, width, height, true);
     }
 
-    private ExpandResponse callLlmExpand(AppProperties.Ai.Llm cfg, String topic, String lang, int branchCount)
+    private void handleRemoteFailure(String selectedId, String operation, Exception ex) {
+        String reason = switch (ex) {
+            case RestClientResponseException http -> "供应商返回 HTTP " + http.getStatusCode().value();
+            case ResourceAccessException ignored -> "无法连接供应商或请求超时";
+            default -> "响应格式无效或图片读取失败";
+        };
+        log.warn("{}失败：{}", operation, reason);
+        if (selectedId != null || !mockFallbackEnabled()) throw new BizException(502, operation + "失败：" + reason);
+    }
+
+    private ExpandResponse callLlmExpand(Connection cfg, String topic, String lang, int branchCount)
             throws IOException {
         String endpoint = cfg.baseUrl().replaceAll("/+$", "");
         if (!endpoint.endsWith("/chat/completions")) {
@@ -161,6 +170,11 @@ public class AiProviderClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", cfg.model());
         body.put("temperature", 0.4);
+        // 主题拓展只消费最终词表，关闭该模型的额外推理以缩短等待时间。
+        if ("Qwen/Qwen3.5-4B".equals(cfg.model())
+                && "api.siliconflow.cn".equalsIgnoreCase(URI.create(endpoint).getHost())) {
+            body.put("enable_thinking", false);
+        }
         body.put("messages", List.of(
                 Map.of("role", "system", "content", systemPrompt),
                 Map.of("role", "user", "content", "Topic: " + topic + ", Language: " + lang + ", Branches: " + branchCount)
@@ -223,8 +237,8 @@ public class AiProviderClient {
         return new ExpandResponse(topic, topicType, patternTopic, parsed);
     }
 
-    private String callRemoteImageAtlas(AppProperties.Ai.Image cfg, String topic, List<String> labels,
-                                        int width, int height, int cols, int rows) {
+    private AtlasResponse callRemoteImageAtlas(Connection cfg, String topic, List<String> labels,
+                                        int width, int height, int cols, int rows) throws IOException {
         String endpoint = cfg.baseUrl().replaceAll("/+$", "");
         if (!endpoint.endsWith("/images/generations")) {
             endpoint = endpoint + "/images/generations";
@@ -237,8 +251,14 @@ public class AiProviderClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", cfg.model());
         body.put("prompt", prompt);
-        body.put("size", width + "x" + height);
-        body.put("response_format", "b64_json");
+        if (cfg.protocol() == Protocol.SILICONFLOW) {
+            body.put("image_size", "1024x1024");
+            body.put("num_inference_steps", 20);
+            body.put("guidance_scale", 7.5);
+        } else {
+            body.put("size", width + "x" + height);
+            body.put("response_format", "b64_json");
+        }
 
         JsonNode resp = restClient.post()
                 .uri(endpoint)
@@ -248,18 +268,14 @@ public class AiProviderClient {
                 .retrieve()
                 .body(JsonNode.class);
 
-        if (resp == null) {
-            return null;
+        if (resp == null) throw new IOException("empty image response");
+        if (cfg.protocol() == Protocol.SILICONFLOW) {
+            return AtlasImage.download(resp.path("images").path(0).path("url").asText());
         }
-        String dataUrl = resp.path("dataUrl").asText("");
-        if (!dataUrl.isBlank()) {
-            return dataUrl;
-        }
-        String b64 = resp.path("data").path(0).path("b64_json").asText("");
-        if (!b64.isBlank()) {
-            return b64.startsWith("data:") ? b64 : "data:image/png;base64," + b64;
-        }
-        return null;
+        String encoded = resp.path("dataUrl").asText("");
+        if (encoded.isBlank()) encoded = resp.path("data").path(0).path("b64_json").asText("");
+        if (!encoded.isBlank()) return AtlasImage.fromBase64(encoded);
+        return AtlasImage.download(resp.path("data").path(0).path("url").asText());
     }
 
     /** 高质量确定性本地主题拓展（内置 8 组儿童英语主题词库 + 动词识别 + 通用主题回退）。 */

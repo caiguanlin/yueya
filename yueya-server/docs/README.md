@@ -18,6 +18,14 @@
 4. 启动前端：`cd yueya-web` 后执行 `npm run dev`，访问 http://localhost:5173 。本地测试账号：邮箱 `admin@qq.com`，密码 `admin@qq.com`（仅开发环境）。
 5. 启动 worker：`cd yueya-worker`，执行 `pip install -r requirements.txt`，复制 `.env.example` 为 `.env`，再执行 `python -m worker.main`。
 
+## 启用模型设置
+
+1. 全新数据库执行 `sql/schema.sql`。已有数据库选中 `yueya` 后执行 `sql/upgrade-ai-models.sql`，脚本可重复执行。
+2. 在 `sys_user` 中查询已注册管理员的 `id`，将其填入后端环境变量 `AI_ADMIN_USER_IDS`。可用逗号分隔多个 ID，留空时无人拥有管理权限。
+3. 为 `AI_ENCRYPTION_KEY` 生成并妥善保存独立的 32 字节 Base64 密钥，例如执行 `openssl rand -base64 32`。同一数据库的所有后端实例及后续重启使用同一个值，数据库恢复时也需要此密钥。Docker 部署在 `deploy/production.env` 填写以上两项。
+4. 启动后端后，管理员在侧栏「模型设置」添加供应商，填写 API 基础地址与密钥，再添加该供应商的模型。硅基流动 Kolors 的基础地址为 `https://api.siliconflow.cn/v1`，能力选「生图」，协议选「硅基流动」，厂商模型 ID 填 `Kwai-Kolors/Kolors`。
+5. 在「自制教辅 → 新建项目」分别选文本和生图模型。模型设置的修改保存后生效；配音与识别继续由 Worker 处理。
+
 ## 阿里 OSS 设置
 
 - Bucket 读写权限设为 **私有**，下载一律走后端签发的签名 URL。

@@ -45,46 +45,10 @@ public record AppProperties(
             @DefaultValue("true") boolean mockFallback,
             @DefaultValue("http://127.0.0.1:8091") String workerHttpUrl,
             @DefaultValue("./data/ai-creation") String localStorageDir,
-            @DefaultValue("../yueya-web/public/tts-samples") String ttsSamplesDir,
-            @DefaultValue Llm llm,
-            @DefaultValue Image image) {
-
-        public Ai {
-            llm = llm != null ? llm : Llm.defaults();
-            image = image != null ? image : Image.defaults();
-        }
+            @DefaultValue("../yueya-web/public/tts-samples") String ttsSamplesDir) {
 
         public static Ai defaults() {
-            return new Ai(true, "http://127.0.0.1:8091", "./data/ai-creation",
-                    "../yueya-web/public/tts-samples", Llm.defaults(), Image.defaults());
-        }
-
-        public record Llm(
-                @DefaultValue("") String baseUrl,
-                @DefaultValue("") String apiKey,
-                @DefaultValue("deepseek-chat") String model) {
-
-            public static Llm defaults() {
-                return new Llm("", "", "deepseek-chat");
-            }
-
-            public boolean configured() {
-                return notBlank(baseUrl) && notBlank(apiKey);
-            }
-        }
-
-        public record Image(
-                @DefaultValue("") String baseUrl,
-                @DefaultValue("") String apiKey,
-                @DefaultValue("agnes-image-2.1-flash") String model) {
-
-            public static Image defaults() {
-                return new Image("", "", "agnes-image-2.1-flash");
-            }
-
-            public boolean configured() {
-                return notBlank(baseUrl) && notBlank(apiKey);
-            }
+            return new Ai(true, "http://127.0.0.1:8091", "./data/ai-creation", "../yueya-web/public/tts-samples");
         }
     }
 

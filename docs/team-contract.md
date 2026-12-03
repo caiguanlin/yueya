@@ -155,3 +155,19 @@ API 封装：web-workbench 只改 `src/api/books.ts` 现有段与 `types.ts`；w
 封装方式：随机 AES-256 密钥 + 12 字节随机 IV，`data = Base64(AES-GCM(明文 JSON))`（128 位 tag 附在密文末尾），`key = Base64(RSA-OAEP(SHA-256, MGF1-SHA-256) 加密的 AES 原始密钥)`，`iv = Base64(IV)`。服务端顺序：解密 → 字段校验（规则与原来一致）→ 核销 nonce。解不开、nonce 不存在或已用过都返回 400（`登录凭证无效，请重试` / `登录请求已过期，请重试`），仍是明文 `{email,password}` 的旧请求也会被 400 拒绝。
 
 实现：前端 `yueya-web/src/api/authCrypto.ts`（Web Crypto，需要 HTTPS 或 localhost 的安全上下文），后端 `CredentialCryptoService`，脚本 `yueya-server/docs/auth-token.mjs`（Node 20+，供 curl 类脚本取 token）。密钥对在 server 启动时生成、只在内存里，多实例部署需要会话粘滞。
+
+## 7. 供应商与模型
+
+所有接口使用现有 Bearer 会话和 Result 响应。模型配置 ID 是字符串，与厂商模型 ID 分开。
+
+| 方法 | 路径（相对于 /api） | 内容 |
+|---|---|---|
+| GET | /ai-models | 登录用户可用的文本、生图选项，含 id、name、providerName、capability、defaultModel |
+| GET | /ai-models/manage-access | 当前账号是否可以打开模型管理 |
+| GET | /admin/ai-models | 管理目录，返回 providers 和 models；供应商凭据只写入 |
+| POST / PUT / DELETE | /admin/ai-providers，更新和删除时追加 /{id} | name、baseUrl、apiKey、enabled；更新时密钥留空表示保留，更换地址时须重新输入 |
+| POST / PUT / DELETE | /admin/ai-models，更新和删除时追加 /{id} | providerId、name、modelCode、capability、protocol、enabled、makeDefault |
+
+文本使用 `LLM / OPENAI`，生图使用 `IMAGE / OPENAI` 或 `IMAGE / SILICONFLOW`。语音登记使用 `TTS / REGISTERED` 和 `ASR / REGISTERED`。供应商停用会同时隐藏旗下模型，删除会一并删除旗下模型。当前默认失效时，系统按名称、配置 ID 选取同能力下的下一个可用模型。
+
+`POST /ai-creation/expand` 和 `POST /ai-creation/atlas` 接受可选的 `modelConfigId`。省略时沿用全站默认和现有本地回退策略。显式选择无效返回 409，供应商调用失败返回 502。图集响应中的 width、height 对应实际图像像素。

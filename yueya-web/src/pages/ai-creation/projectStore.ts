@@ -87,6 +87,8 @@ export function recoverInterruptedProjects(
 
 export function createProjectRecord(
   params: {
+    llmModelId?: string
+    imageModelId?: string
     topic: string
     ttsVoice: AiVoiceName
     ttsSpeed: number
@@ -102,6 +104,8 @@ export function createProjectRecord(
     id: generateProjectId(now),
     type: 'mindmap',
     title,
+    llmModelId: params.llmModelId,
+    imageModelId: params.imageModelId,
     voiceMode: 'tts',
     ttsVoice: params.ttsVoice,
     ttsSpeed: params.ttsSpeed,
@@ -455,7 +459,7 @@ async function runGenerationPipeline(projectId: string, runId: number): Promise<
   try {
     // 1. 拓展主题词表
     patchProject(projectId, { status: 'processing', stage: '正在拓展主题词表...' }, ['error'])
-    const expansion = await aiCreationApi.expand(project.title, 7)
+    const expansion = await aiCreationApi.expand(project.title, 7, project.llmModelId)
     checkAlive()
     if (!expansion || !Array.isArray(expansion.branches) || expansion.branches.length === 0) {
       throw new Error('AI 未返回分支')
@@ -469,6 +473,7 @@ async function runGenerationPipeline(projectId: string, runId: number): Promise<
     patchProject(projectId, { stage: '正在生成插画图集...' })
     const atlasSpec = computeAtlasSize(allLabels.length)
     const atlasRes = await aiCreationApi.generateAtlas({
+      modelConfigId: project.imageModelId,
       topic: project.title,
       labels: allLabels,
       width: atlasSpec.width,
@@ -701,6 +706,8 @@ async function runGenerationPipeline(projectId: string, runId: number): Promise<
 }
 
 export function createProject(input: {
+  llmModelId?: string
+  imageModelId?: string
   topic: string
   ttsVoice: AiVoiceName
   ttsSpeed: number
@@ -746,7 +753,7 @@ export function closeStudio(): void {
   setState((prev) => ({ ...prev, isOpen: false }))
 }
 
-export function retryProject(id: string, opts?: { openStudio?: boolean }): void {
+export function retryProject(id: string, opts?: { openStudio?: boolean; models?: Pick<AiCreationProject, 'llmModelId' | 'imageModelId'> }): void {
   ensureInitialized()
   const project = state.projects.find((p) => p.id === id)
   if (!project) return
@@ -758,6 +765,7 @@ export function retryProject(id: string, opts?: { openStudio?: boolean }): void 
     if (p.id !== id) return p
     const updated: AiCreationProject = {
       ...p,
+      ...opts?.models,
       status: 'processing',
       stage: '正在准备重新制作...',
       updatedAt: Date.now(),
@@ -964,7 +972,7 @@ export async function ensureRestored(id: string): Promise<RuntimeBundle | null> 
  * 「换一张」：先清空内存成品（bundleReady=false, zipBlob=null, pdfBytes=null），
  * 若当前有分支且非忙碌则重生成图集与绘制 900x1600 导图，不重配音、不写草稿、不改 lastBundlePath。
  */
-export async function regenerateImage(id: string): Promise<void> {
+export async function regenerateImage(id: string, selection?: Pick<AiCreationProject, 'imageModelId'>): Promise<void> {
   ensureInitialized()
   const project = state.projects.find((p) => p.id === id)
   const bundle = state.bundles[id]
@@ -982,6 +990,7 @@ export async function regenerateImage(id: string): Promise<void> {
   if (!expansion || !expansion.branches || expansion.branches.length === 0) return
   if (bundle.busyAction !== null) return
 
+  if (selection) patchProject(id, { imageModelId: selection.imageModelId })
   const runId = bundle.runId
   updateBundle(id, (prev) => ({ ...prev, busyAction: 'regenerating' }))
 
@@ -993,6 +1002,7 @@ export async function regenerateImage(id: string): Promise<void> {
     }
     const atlasSpec = computeAtlasSize(labels.length)
     const atlasRes = await aiCreationApi.generateAtlas({
+      modelConfigId: selection ? selection.imageModelId : project.imageModelId,
       topic: project.title,
       labels,
       width: atlasSpec.width,
@@ -1058,8 +1068,9 @@ export async function regenerateImage(id: string): Promise<void> {
       ...prev,
       coverUrls: { ...prev.coverUrls, [id]: coverUrl },
     }))
-  } catch {
+  } catch (error) {
     updateBundle(id, (prev) => ({ ...prev, busyAction: null }))
+    throw error
   }
 }
 

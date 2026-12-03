@@ -1,3 +1,5 @@
+import { RetryModelsDialog, type ModelSelection } from './ModelSelection'
+import { ApiError } from '../../api/client'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
@@ -50,6 +52,7 @@ export default function AiCreationPage() {
     stopAudio,
   } = controller
 
+  const [retryTarget, setRetryTarget] = useState<{ project: AiCreationProject; imageOnly: boolean } | null>(null)
   const [search, setSearch] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<AiCreationProject | null>(null)
@@ -85,11 +88,7 @@ export default function AiCreationPage() {
 
   function handleCreateSubmit(payload: CreateAiPayload) {
     setError(null)
-    createProject({
-      topic: payload.topic,
-      ttsVoice: payload.ttsVoice,
-      ttsSpeed: payload.ttsSpeed,
-    })
+    createProject(payload)
     setCreateOpen(false)
     setNotice(`已开始后台制作「${payload.topic}」`)
   }
@@ -112,9 +111,26 @@ export default function AiCreationPage() {
 
   function handleRetryCard(p: AiCreationProject) {
     setError(null)
-    retryProject(p.id, { openStudio: false })
-    setNotice(`已重新开始制作「${p.title}」`)
+    setRetryTarget({ project: p, imageOnly: false })
   }
+
+  async function redraw(project: AiCreationProject, selection?: ModelSelection) {
+    try {
+      await regenerateImage(project.id, selection)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) setRetryTarget({ project, imageOnly: true })
+      setError(e instanceof Error ? e.message : '重新生成插画失败')
+    }
+  }
+
+  const retryDialog = retryTarget && <RetryModelsDialog initial={retryTarget.project} imageOnly={retryTarget.imageOnly}
+    onClose={() => setRetryTarget(null)} onRun={models => {
+      const { project, imageOnly } = retryTarget
+      setError(null)
+      setRetryTarget(null)
+      if (imageOnly) void redraw(project, models)
+      else retryProject(project.id, { openStudio: isOpen, models })
+    }} />
 
   function handleConfirmDelete() {
     if (!pendingDelete) return
@@ -137,38 +153,42 @@ export default function AiCreationPage() {
   // 制作页作为列表页内的切换视图；点「返回列表」只关闭面板不中止后台任务
   if (isOpen && activeProject) {
     return (
-      <AiStudioView
-        key={activeProject.id}
-        project={activeProject}
-        runtime={activeBundle}
-        playingBoxId={playingProjectId === activeProject.id ? playingBoxId : null}
-        audioNotice={
-          playingProjectId === activeProject.id
-            ? playbackMessage
-            : playingProjectId === null && playbackMessage && playbackMessage !== '播放完成'
+      <>
+        {retryDialog}
+        {error && <p role="alert" className="fixed right-4 top-4 z-[110] rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
+        <AiStudioView
+          key={activeProject.id}
+          project={activeProject}
+          runtime={activeBundle}
+          playingBoxId={playingProjectId === activeProject.id ? playingBoxId : null}
+          audioNotice={
+            playingProjectId === activeProject.id
               ? playbackMessage
-              : null
-        }
-        onBack={() => {
-          stopAudio()
-          closeStudio()
-        }}
-        onRetry={() => retryProject(activeProject.id, { openStudio: true })}
-        onRegenerate={() => regenerateImage(activeProject.id)}
-        onReloadMapping={async () => {
-          await ensureRestored(activeProject.id)
-        }}
-        onRefreshOverlay={(aux) => refreshPreviewOverlay(activeProject.id, aux)}
-        onDownloadOriginalPng={() => downloadOriginalPng(activeProject.id)}
-        onPlayBox={(box) => playBoxAudio(activeProject.id, box)}
-        onExportBundle={async () => {
-          const res = await exportBundle(activeProject.id)
-          if (!res.ok) {
-            throw new Error(res.error || '导出点读包失败')
+              : playingProjectId === null && playbackMessage && playbackMessage !== '播放完成'
+                ? playbackMessage
+                : null
           }
-        }}
-        onDownloadSavedBundle={() => handleDownloadBundle(activeProject)}
-      />
+          onBack={() => {
+            stopAudio()
+            closeStudio()
+          }}
+          onRetry={() => handleRetryCard(activeProject)}
+          onRegenerate={() => redraw(activeProject)}
+          onReloadMapping={async () => {
+            await ensureRestored(activeProject.id)
+          }}
+          onRefreshOverlay={(aux) => refreshPreviewOverlay(activeProject.id, aux)}
+          onDownloadOriginalPng={() => downloadOriginalPng(activeProject.id)}
+          onPlayBox={(box) => playBoxAudio(activeProject.id, box)}
+          onExportBundle={async () => {
+            const res = await exportBundle(activeProject.id)
+            if (!res.ok) {
+              throw new Error(res.error || '导出点读包失败')
+            }
+          }}
+          onDownloadSavedBundle={() => handleDownloadBundle(activeProject)}
+        />
+      </>
     )
   }
 
@@ -309,7 +329,8 @@ export default function AiCreationPage() {
       </div>
 
       {/* 新建项目弹窗 */}
-      <CreateAiDialog open={createOpen} onClose={() => setCreateOpen(false)} onCreate={handleCreateSubmit} />
+      {retryDialog}
+      {createOpen && <CreateAiDialog open onClose={() => setCreateOpen(false)} onCreate={handleCreateSubmit} />}
 
       {/* 切卡片保护确认弹窗 */}
       {pendingSwitchTarget && (

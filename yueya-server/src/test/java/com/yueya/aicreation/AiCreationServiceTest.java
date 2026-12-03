@@ -17,6 +17,7 @@ import com.yueya.aicreation.dto.AiCreationDtos.TtsBatchResponse;
 import com.yueya.aicreation.dto.AiCreationDtos.TtsRequest;
 import com.yueya.aicreation.dto.AiCreationDtos.TtsResponse;
 import com.yueya.config.AppProperties;
+import com.yueya.aimodel.ModelRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -58,7 +59,7 @@ class AiCreationServiceTest {
                 new AppProperties.Worker("test-token", "yueya:tasks"),
                 null,
                 AppProperties.Ai.defaults());
-        AiProviderClient provider = new AiProviderClient(props, new ObjectMapper());
+        AiProviderClient provider = new AiProviderClient(props, new ObjectMapper(), org.mockito.Mockito.mock(ModelRegistry.class));
         service = new AiCreationService(provider, workerAiClient, assetStorage, props);
     }
 
@@ -66,7 +67,7 @@ class AiCreationServiceTest {
     void expandCuratedTopicsProduceSevenValidBranches() {
         List<String> topics = List.of("Animals", "Animal", "Apple", "Tree", "Food", "Colors", "Weather", "School", "Family");
         for (String topic : topics) {
-            ExpandResponse res = service.expand(new ExpandRequest(topic, "en", 7));
+            ExpandResponse res = service.expand(new ExpandRequest(topic, "en", 7, null));
             assertEquals(topic, res.topic());
             assertEquals("thing", res.topicType());
             assertEquals(7, res.branches().size(), "topic=" + topic);
@@ -80,7 +81,7 @@ class AiCreationServiceTest {
 
     @Test
     void expandVerbAndUnknownTopics() {
-        ExpandResponse verbRes = service.expand(new ExpandRequest("knows", "en", 7));
+        ExpandResponse verbRes = service.expand(new ExpandRequest("knows", "en", 7, null));
         assertEquals("verb", verbRes.topicType());
         assertEquals("know", verbRes.patternTopic());
         assertEquals(7, verbRes.branches().size());
@@ -89,7 +90,7 @@ class AiCreationServiceTest {
             assertPlaceholderOnce(b.pattern(), "{word}");
         }
 
-        ExpandResponse customRes = service.expand(new ExpandRequest("Spaceship", "en", 7));
+        ExpandResponse customRes = service.expand(new ExpandRequest("Spaceship", "en", 7, null));
         assertEquals("Spaceship", customRes.topic());
         assertEquals(7, customRes.branches().size());
         for (Branch b : customRes.branches()) {
@@ -102,7 +103,7 @@ class AiCreationServiceTest {
     @Test
     void generateAtlasHasCreamBackgroundCleanGuttersAndCellArt() throws Exception {
         List<String> labels = List.of("cat", "dog", "sun", "apple", "tree", "cloud", "house", "star");
-        AtlasResponse res = service.generateAtlas(new AtlasRequest("Animals", labels, 800, 400, 4, 2));
+        AtlasResponse res = service.generateAtlas(new AtlasRequest("Animals", labels, 800, 400, 4, 2, null));
 
         assertTrue(res.mock());
         assertEquals(800, res.width());
@@ -193,7 +194,7 @@ class AiCreationServiceTest {
         when(workerAiClient.composePdf(any(), any(), any())).thenReturn(null);
         when(workerAiClient.renderOidOverlay(any())).thenReturn(null);
 
-        AtlasResponse atlas = service.generateAtlas(new AtlasRequest("Apple", List.of("red", "sweet"), 400, 200, 2, 1));
+        AtlasResponse atlas = service.generateAtlas(new AtlasRequest("Apple", List.of("red", "sweet"), 400, 200, 2, 1, null));
         OidOverlayResponse overlay = service.renderOidOverlay(
                 new OidOverlayRequest(200, 280, "600", "2", List.of(new OidRegion(10, 10, 60, 60, 1, 1, false))));
 

@@ -1,3 +1,4 @@
+import { ModelFields, useModelSelection, type ModelSelection } from './ModelSelection'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Lock, Pause, Play, Sparkles, Volume2, X } from 'lucide-react'
 import { AI_SPEEDS, AI_VOICES, type AiVoiceName } from './types'
@@ -15,7 +16,7 @@ const VOICE_DESC: Record<AiVoiceName, { tag: string; desc: string }> = {
 
 const SAMPLE_SENTENCE = 'Good morning! Let us read a wonderful story together.'
 
-export interface CreateAiPayload {
+export interface CreateAiPayload extends ModelSelection {
   topic: string
   ttsVoice: AiVoiceName
   ttsSpeed: number
@@ -28,6 +29,7 @@ interface Props {
 }
 
 export default function CreateAiDialog({ open, onClose, onCreate }: Props) {
+  const models = useModelSelection()
   const [topic, setTopic] = useState('')
   const [voice, setVoice] = useState<AiVoiceName>('Bella')
   const [speed, setSpeed] = useState<number>(1.0)
@@ -94,7 +96,7 @@ export default function CreateAiDialog({ open, onClose, onCreate }: Props) {
   if (!open) return null
 
   const trimmed = topic.trim()
-  const canSubmit = trimmed.length > 0
+  const canSubmit = trimmed.length > 0 && models.ready
 
   function togglePlaySample(targetVoice: AiVoiceName) {
     setPreviewError(null)
@@ -135,6 +137,7 @@ export default function CreateAiDialog({ open, onClose, onCreate }: Props) {
     if (!canSubmit) return
     stopSample()
     onCreate({
+      ...models.selection,
       topic: trimmed,
       ttsVoice: voice,
       ttsSpeed: speed,
@@ -225,6 +228,8 @@ export default function CreateAiDialog({ open, onClose, onCreate }: Props) {
               </button>
             </div>
           </section>
+
+          <ModelFields state={models} />
 
           {/* 2. 主题词 */}
           <section>

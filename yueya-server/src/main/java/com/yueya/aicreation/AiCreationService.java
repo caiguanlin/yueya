@@ -79,7 +79,7 @@ public class AiCreationService {
 
     public ExpandResponse expand(ExpandRequest req) {
         int branchCount = req.branchCount() != null && req.branchCount() > 0 ? req.branchCount() : 7;
-        return aiProviderClient.expandTopic(req.topic(), req.language(), branchCount);
+        return aiProviderClient.expandTopic(req.topic(), req.language(), branchCount, req.modelConfigId());
     }
 
     public AtlasResponse generateAtlas(AtlasRequest req) {
@@ -95,7 +95,7 @@ public class AiCreationService {
         int width = clamp((req.width() != null && req.width() > 0) ? req.width() : defaultW, 64, 4096);
         int height = clamp((req.height() != null && req.height() > 0) ? req.height() : defaultH, 64, 4096);
 
-        return aiProviderClient.generateAtlas(req.topic(), req.labels(), width, height, cols, rows);
+        return aiProviderClient.generateAtlas(req.topic(), req.labels(), width, height, cols, rows, req.modelConfigId());
     }
 
     public OidOverlayResponse renderOidOverlay(OidOverlayRequest req) {

@@ -53,6 +53,8 @@ export const DEFAULT_AI_AUX: AiAuxConfig = {
 export type AiProjectStatus = 'processing' | 'completed' | 'failed'
 
 export interface AiCreationProject {
+  llmModelId?: string
+  imageModelId?: string
   id: string
   type: 'mindmap'
   title: string
